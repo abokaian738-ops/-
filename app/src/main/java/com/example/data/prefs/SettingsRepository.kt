@@ -1,0 +1,173 @@
+package com.example.data.prefs
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.security.CryptoManager
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore by preferencesDataStore(name = "abotalal_app_settings")
+
+data class AppSettings(
+    val companyName: String = "ABOTALAL SOFT",
+    val taxNumber: String = "",
+    val phone: String = "",
+    val address: String = "",
+    val currency: String = "ريال",
+    val defaultTaxPercent: Double = 0.0,
+    val salePrefix: String = "S-",
+    val purchasePrefix: String = "P-",
+    val laundryPrefix: String = "L-",
+    val isPinEnabled: Boolean = false,
+    val pinHash: String = "",
+    // Notifications & Background alerts
+    val notificationsEnabled: Boolean = true,
+    val expiryAlertsEnabled: Boolean = true,
+    val lowStockAlertsEnabled: Boolean = true,
+    val expiryAlertDaysBefore: Int = 30,
+    val backgroundMonitoringEnabled: Boolean = true,
+    val permissionsPromptedOnce: Boolean = false,
+    // Module visibility controls
+    val showSales: Boolean = true,
+    val showPurchases: Boolean = true,
+    val showProducts: Boolean = true,
+    val showWarehouses: Boolean = true,
+    val showLaundry: Boolean = true,
+    val showAudit: Boolean = true,
+    val showExpenses: Boolean = true,
+    val showCustomers: Boolean = true,
+    val showSuppliers: Boolean = true,
+    val showFinance: Boolean = true,
+    val showAccounting: Boolean = true,
+    val showReports: Boolean = true,
+    val showBackup: Boolean = true
+)
+
+class SettingsRepository(private val context: Context) {
+    private object Keys {
+        val COMPANY_NAME = stringPreferencesKey("company_name")
+        val TAX_NUMBER = stringPreferencesKey("tax_number")
+        val PHONE = stringPreferencesKey("phone")
+        val ADDRESS = stringPreferencesKey("address")
+        val CURRENCY = stringPreferencesKey("currency")
+        val DEFAULT_TAX = doublePreferencesKey("default_tax")
+        val SALE_PREFIX = stringPreferencesKey("sale_prefix")
+        val PURCHASE_PREFIX = stringPreferencesKey("purchase_prefix")
+        val LAUNDRY_PREFIX = stringPreferencesKey("laundry_prefix")
+        val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val PIN_HASH = stringPreferencesKey("pin_hash")
+        val NOTIF_ENABLED = booleanPreferencesKey("notif_enabled")
+        val EXPIRY_ALERTS = booleanPreferencesKey("expiry_alerts")
+        val LOW_STOCK_ALERTS = booleanPreferencesKey("low_stock_alerts")
+        val EXPIRY_DAYS_BEFORE = intPreferencesKey("expiry_days_before")
+        val BG_MONITORING = booleanPreferencesKey("bg_monitoring")
+        val PERMISSIONS_PROMPTED = booleanPreferencesKey("permissions_prompted")
+        val SHOW_SALES = booleanPreferencesKey("show_sales")
+        val SHOW_PURCHASES = booleanPreferencesKey("show_purchases")
+        val SHOW_PRODUCTS = booleanPreferencesKey("show_products")
+        val SHOW_WAREHOUSES = booleanPreferencesKey("show_warehouses")
+        val SHOW_LAUNDRY = booleanPreferencesKey("show_laundry")
+        val SHOW_AUDIT = booleanPreferencesKey("show_audit")
+        val SHOW_EXPENSES = booleanPreferencesKey("show_expenses")
+        val SHOW_CUSTOMERS = booleanPreferencesKey("show_customers")
+        val SHOW_SUPPLIERS = booleanPreferencesKey("show_suppliers")
+        val SHOW_FINANCE = booleanPreferencesKey("show_finance")
+        val SHOW_ACCOUNTING = booleanPreferencesKey("show_accounting")
+        val SHOW_REPORTS = booleanPreferencesKey("show_reports")
+        val SHOW_BACKUP = booleanPreferencesKey("show_backup")
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        AppSettings(
+            companyName = prefs[Keys.COMPANY_NAME] ?: "ABOTALAL SOFT",
+            taxNumber = prefs[Keys.TAX_NUMBER] ?: "",
+            phone = prefs[Keys.PHONE] ?: "",
+            address = prefs[Keys.ADDRESS] ?: "",
+            currency = prefs[Keys.CURRENCY] ?: "ريال",
+            defaultTaxPercent = prefs[Keys.DEFAULT_TAX] ?: 0.0,
+            salePrefix = prefs[Keys.SALE_PREFIX] ?: "S-",
+            purchasePrefix = prefs[Keys.PURCHASE_PREFIX] ?: "P-",
+            laundryPrefix = prefs[Keys.LAUNDRY_PREFIX] ?: "L-",
+            isPinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+            pinHash = prefs[Keys.PIN_HASH] ?: "",
+            notificationsEnabled = prefs[Keys.NOTIF_ENABLED] ?: true,
+            expiryAlertsEnabled = prefs[Keys.EXPIRY_ALERTS] ?: true,
+            lowStockAlertsEnabled = prefs[Keys.LOW_STOCK_ALERTS] ?: true,
+            expiryAlertDaysBefore = prefs[Keys.EXPIRY_DAYS_BEFORE] ?: 30,
+            backgroundMonitoringEnabled = prefs[Keys.BG_MONITORING] ?: true,
+            permissionsPromptedOnce = prefs[Keys.PERMISSIONS_PROMPTED] ?: false,
+            showSales = prefs[Keys.SHOW_SALES] ?: true,
+            showPurchases = prefs[Keys.SHOW_PURCHASES] ?: true,
+            showProducts = prefs[Keys.SHOW_PRODUCTS] ?: true,
+            showWarehouses = prefs[Keys.SHOW_WAREHOUSES] ?: true,
+            showLaundry = prefs[Keys.SHOW_LAUNDRY] ?: true,
+            showAudit = prefs[Keys.SHOW_AUDIT] ?: true,
+            showExpenses = prefs[Keys.SHOW_EXPENSES] ?: true,
+            showCustomers = prefs[Keys.SHOW_CUSTOMERS] ?: true,
+            showSuppliers = prefs[Keys.SHOW_SUPPLIERS] ?: true,
+            showFinance = prefs[Keys.SHOW_FINANCE] ?: true,
+            showAccounting = prefs[Keys.SHOW_ACCOUNTING] ?: true,
+            showReports = prefs[Keys.SHOW_REPORTS] ?: true,
+            showBackup = prefs[Keys.SHOW_BACKUP] ?: true
+        )
+    }
+
+    suspend fun updateSettings(settings: AppSettings) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.COMPANY_NAME] = settings.companyName
+            prefs[Keys.TAX_NUMBER] = settings.taxNumber
+            prefs[Keys.PHONE] = settings.phone
+            prefs[Keys.ADDRESS] = settings.address
+            prefs[Keys.CURRENCY] = settings.currency
+            prefs[Keys.DEFAULT_TAX] = settings.defaultTaxPercent
+            prefs[Keys.SALE_PREFIX] = settings.salePrefix
+            prefs[Keys.PURCHASE_PREFIX] = settings.purchasePrefix
+            prefs[Keys.LAUNDRY_PREFIX] = settings.laundryPrefix
+            prefs[Keys.NOTIF_ENABLED] = settings.notificationsEnabled
+            prefs[Keys.EXPIRY_ALERTS] = settings.expiryAlertsEnabled
+            prefs[Keys.LOW_STOCK_ALERTS] = settings.lowStockAlertsEnabled
+            prefs[Keys.EXPIRY_DAYS_BEFORE] = settings.expiryAlertDaysBefore
+            prefs[Keys.BG_MONITORING] = settings.backgroundMonitoringEnabled
+            prefs[Keys.PERMISSIONS_PROMPTED] = settings.permissionsPromptedOnce
+            prefs[Keys.SHOW_SALES] = settings.showSales
+            prefs[Keys.SHOW_PURCHASES] = settings.showPurchases
+            prefs[Keys.SHOW_PRODUCTS] = settings.showProducts
+            prefs[Keys.SHOW_WAREHOUSES] = settings.showWarehouses
+            prefs[Keys.SHOW_LAUNDRY] = settings.showLaundry
+            prefs[Keys.SHOW_AUDIT] = settings.showAudit
+            prefs[Keys.SHOW_EXPENSES] = settings.showExpenses
+            prefs[Keys.SHOW_CUSTOMERS] = settings.showCustomers
+            prefs[Keys.SHOW_SUPPLIERS] = settings.showSuppliers
+            prefs[Keys.SHOW_FINANCE] = settings.showFinance
+            prefs[Keys.SHOW_ACCOUNTING] = settings.showAccounting
+            prefs[Keys.SHOW_REPORTS] = settings.showReports
+            prefs[Keys.SHOW_BACKUP] = settings.showBackup
+        }
+    }
+
+    suspend fun markPermissionsPrompted() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PERMISSIONS_PROMPTED] = true
+        }
+    }
+
+    suspend fun setPin(pin: String) {
+        val hash = CryptoManager.hashPin(pin)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PIN_ENABLED] = true
+            prefs[Keys.PIN_HASH] = hash
+        }
+    }
+
+    suspend fun disablePin() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PIN_ENABLED] = false
+            prefs[Keys.PIN_HASH] = ""
+        }
+    }
+}

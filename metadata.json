@@ -1,0 +1,6 @@
+{
+  "name": "ABOTALAL SOFT",
+  "description": "نظام محاسبي وإداري متكامل يعمل بدون إنترنت مع قاعدة بيانات محلية مشفرة بالكامل لإدارة المبيعات والمشتريات والمستودعات والمالية والتقارير.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

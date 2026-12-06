@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">ABOTALAL SOFT</string>
+    <string name="brand_title">ABOTALAL</string>
+    <string name="brand_subtitle">SOFT</string>
+    <string name="brand_tagline_main">برنامج محاسبي متكامل</string>
+    <string name="brand_tagline_sub">إدارة أعمالك .. بكل سهولة واحترافية</string>
+    <string name="brand_footer_dev">من تطوير وبرمجة</string>
+    <string name="brand_footer_name">م/ ابوطلال</string>
+    <string name="brand_footer_slogan">نظام متكامل .. لنجاح أكبر</string>
+    <string name="brand_footer_best">ABOTALAL SOFT .. الحل الأمثل لإدارة أعمالك</string>
+    <string name="brand_footer_easy">ABOTALAL SOFT .. إدارة أعمالك بكل سهولة واحترافية</string>
+    <string name="currency_default">ريال</string>
+    <string name="camera_permission_rationale">نحتاج إلى إذن الكاميرا لمسح الباركود بسرعة ودقة.</string>
+    <string name="camera_permission_denied">تم رفض إذن الكاميرا. يمكنك إدخال الباركود يدوياً أو تفعيل الإذن من الإعدادات.</string>
+</resources>

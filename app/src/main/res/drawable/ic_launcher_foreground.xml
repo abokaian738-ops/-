@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp white circular emblem inside 66dp safe zone -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z" />
+    <!-- Outer 'A' frame in deep ABOTALAL royal blue -->
+    <path
+        android:fillColor="#FF003893"
+        android:pathData="M50.5,33 L57.5,33 L73,72 L64.5,72 L54,44.5 L43.5,72 L35,72 Z" />
+    <!-- 3 rising financial bars inside 'A' -->
+    <path
+        android:fillColor="#FF0066E0"
+        android:pathData="M46,64 h4 v8 h-4 z" />
+    <path
+        android:fillColor="#FF0066E0"
+        android:pathData="M52,58 h4 v14 h-4 z" />
+    <path
+        android:fillColor="#FF0066E0"
+        android:pathData="M58,52 h4 v20 h-4 z" />
+    <!-- Red upward growth swoosh -->
+    <path
+        android:fillColor="#FFE01722"
+        android:pathData="M31,71 Q49,51 77,46 Q52,56 36,72 Z" />
+</vector>
