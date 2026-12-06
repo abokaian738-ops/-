@@ -48,6 +48,7 @@ private enum class ModuleIconKind {
     FINANCE, ACCOUNTING, REPORTS,
     PRODUCTS, LAUNDRY, AUDIT,
     EXPENSES, CUSTOMERS, SUPPLIERS,
+    NETWORK_CARDS, RETURNS, DEBTS, DAILY_CLOSING,
     SETTINGS, BACKUP, ABOUT
 }
 
@@ -76,8 +77,12 @@ fun DashboardScreen(
         DashboardModule("customers", "العملاء", false, ModuleIconKind.CUSTOMERS, "module_customers", settings.showCustomers),
         DashboardModule("suppliers", "الموردون", true, ModuleIconKind.SUPPLIERS, "module_suppliers", settings.showSuppliers),
         DashboardModule("products", "المنتجات", false, ModuleIconKind.PRODUCTS, "module_products", settings.showProducts),
-        DashboardModule("finance", "المالية", true, ModuleIconKind.FINANCE, "module_finance", settings.showFinance),
-        DashboardModule("accounting", "المحاسبة", false, ModuleIconKind.ACCOUNTING, "module_accounting", settings.showAccounting),
+        DashboardModule("network_cards", "كروت الشبكات", true, ModuleIconKind.NETWORK_CARDS, "module_network_cards", settings.showNetworkCards),
+        DashboardModule("returns", "المرتجعات", false, ModuleIconKind.RETURNS, "module_returns", settings.showReturns),
+        DashboardModule("debts", "الديون والذمم", true, ModuleIconKind.DEBTS, "module_debts", settings.showDebts),
+        DashboardModule("finance", "المالية", false, ModuleIconKind.FINANCE, "module_finance", settings.showFinance),
+        DashboardModule("accounting", "المحاسبة", true, ModuleIconKind.ACCOUNTING, "module_accounting", settings.showAccounting),
+        DashboardModule("daily_closing", "الإغلاق اليومي", false, ModuleIconKind.DAILY_CLOSING, "module_daily_closing", settings.showDailyClosing && settings.dailyClosingEnabled),
         DashboardModule("reports", "مركز التقارير", true, ModuleIconKind.REPORTS, "module_reports", settings.showReports),
         DashboardModule("backup", "النسخ الاحتياطي", false, ModuleIconKind.BACKUP, "module_backup", settings.showBackup),
         DashboardModule("settings", "الإعدادات", true, ModuleIconKind.SETTINGS, "module_settings", true),
@@ -476,6 +481,30 @@ private fun ModuleCustomArtwork(kind: ModuleIconKind, modifier: Modifier = Modif
             Box(modifier = modifier, contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.LocalShipping, contentDescription = null, tint = BrandBlueDark, modifier = Modifier.size(44.dp))
                 Icon(Icons.Default.Storefront, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
+            }
+        }
+        ModuleIconKind.NETWORK_CARDS -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Wifi, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.size(42.dp))
+                Icon(Icons.Default.QrCode2, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
+            }
+        }
+        ModuleIconKind.RETURNS -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.AssignmentReturn, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.size(42.dp))
+                Icon(Icons.Default.Sync, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
+            }
+        }
+        ModuleIconKind.DEBTS -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.RequestQuote, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.size(42.dp))
+                Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
+            }
+        }
+        ModuleIconKind.DAILY_CLOSING -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.LockClock, contentDescription = null, tint = BrandBlueDark, modifier = Modifier.size(42.dp))
+                Icon(Icons.Default.Verified, contentDescription = null, tint = StatusCompletedGreen, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
             }
         }
         ModuleIconKind.SETTINGS -> {

@@ -12,10 +12,32 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+data class DebtLedgerLine(
+    val date: String,
+    val timestamp: Long,
+    val refNumber: String,
+    val description: String,
+    val debit: Double, // increases debt
+    val credit: Double // decreases debt (payment or credit return)
+)
+
+data class CustomerDebtSummary(
+    val customerId: Long,
+    val customerName: String,
+    val phone: String,
+    val roomNumber: String,
+    val totalDebit: Double,
+    val totalPaid: Double,
+    val remainingDebt: Double,
+    val lines: List<DebtLedgerLine>
+)
+
 class AbotalalRepository(private val db: AbotalalDatabase) {
     private val catalogDao = db.catalogDao()
     private val invoiceDao = db.invoiceDao()
     private val accountingDao = db.accountingDao()
+    private val networkCardsDao = db.networkCardsDao()
+    private val returnsClosingDao = db.returnsAndClosingDao()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -40,6 +62,11 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
     val stockMovements: Flow<List<StockMovementEntity>> = accountingDao.observeStockMovements()
     val accounts: Flow<List<AccountEntity>> = accountingDao.observeAccounts()
     val journalEntries: Flow<List<JournalEntryEntity>> = accountingDao.observeJournalEntries()
+    val networkCardCategories: Flow<List<NetworkCardCategoryEntity>> = networkCardsDao.observeCategories()
+    val networkCards: Flow<List<NetworkCardEntity>> = networkCardsDao.observeCards()
+    val networkCardSales: Flow<List<NetworkCardSaleEntity>> = networkCardsDao.observeSales()
+    val returnInvoices: Flow<List<ReturnInvoiceEntity>> = returnsClosingDao.observeReturns()
+    val dailyClosings: Flow<List<DailyClosingEntity>> = returnsClosingDao.observeDailyClosings()
 
     suspend fun ensureSystemSeeded() {
         db.withTransaction {
@@ -186,6 +213,21 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
         if (productId > 0L && imageUri.isNotBlank()) {
             catalogDao.updateProductImage(productId, imageUri)
         }
+    }
+
+    suspend fun updateProductPrices(
+        productId: Long,
+        purchasePrice: Double,
+        salePrice: Double,
+        wholesalePrice: Double
+    ) {
+        if (productId <= 0L) return
+        catalogDao.updateProductPrices(
+            id = productId,
+            purchasePrice = round2(purchasePrice.coerceAtLeast(0.0)),
+            salePrice = round2(salePrice.coerceAtLeast(0.0)),
+            wholesalePrice = round2(wholesalePrice.coerceAtLeast(0.0))
+        )
     }
 
     suspend fun toggleProductFavorite(id: Long, isFavorite: Boolean) = catalogDao.updateProductFavorite(id, isFavorite)
@@ -637,6 +679,7 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             val existing = accountingDao.getVouchersSync()
             val prefix = when (type) {
                 "RECEIPT" -> "RV-"
+                "DEBT_PAYMENT" -> "DP-"
                 "PAYMENT" -> "PV-"
                 else -> "EX-"
             }
@@ -681,6 +724,25 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                         )
                     )
                 }
+                "DEBT_PAYMENT" -> {
+                    accountingDao.adjustAccountBalance("1001", cleanAmt)
+                    accountingDao.adjustAccountBalance("1002", -cleanAmt)
+                    val payLabel = if (paymentMethod == "WALLET") "$walletName ($walletNoticeNumber)" else "نقدي"
+                    accountingDao.insertJournalEntry(
+                        JournalEntryEntity(
+                            entryNumber = nextJournalNumber(),
+                            entryDate = date,
+                            description = "سداد دين عميل ($voucherNum) - $partyName [$payLabel]",
+                            referenceType = "VOUCHER",
+                            referenceNumber = voucherNum,
+                            debitAccountCode = "1001",
+                            debitAccountName = "الصندوق الرئيسي (النقدية)",
+                            creditAccountCode = "1002",
+                            creditAccountName = "ذمم العملاء (المدينون)",
+                            amount = cleanAmt
+                        )
+                    )
+                }
                 "PAYMENT", "EXPENSE" -> {
                     val creditCode = if (paymentMethod == "CREDIT") "2001" else "1001"
                     val creditName = if (paymentMethod == "CREDIT") "ذمم الموردين (الدائنون)" else "الصندوق الرئيسي (النقدية)"
@@ -712,6 +774,10 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                 "RECEIPT" -> {
                     accountingDao.adjustAccountBalance("1001", -voucher.amount)
                     accountingDao.adjustAccountBalance("3001", -voucher.amount)
+                }
+                "DEBT_PAYMENT" -> {
+                    accountingDao.adjustAccountBalance("1001", -voucher.amount)
+                    accountingDao.adjustAccountBalance("1002", voucher.amount)
                 }
                 "PAYMENT", "EXPENSE" -> {
                     if (voucher.paymentMethod == "CREDIT") {
@@ -762,9 +828,427 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
         return String.format(Locale.US, "JE-%05d", count)
     }
 
-    // --- Encrypted Backup & Restore ---
-    suspend fun exportEncryptedBackup(password: String): ByteArray {
-        val payload = BackupPayload(
+    // --- Network Cards Module (قسم كروت الشبكات المستقل) ---
+    suspend fun saveNetworkCardCategory(category: NetworkCardCategoryEntity): Long =
+        networkCardsDao.insertCategory(
+            category.copy(
+                name = category.name.trim(),
+                purchasePrice = round2(category.purchasePrice),
+                salePrice = round2(category.salePrice),
+                notes = category.notes.trim()
+            )
+        )
+
+    suspend fun deleteNetworkCardCategory(category: NetworkCardCategoryEntity) =
+        networkCardsDao.deleteCategory(category)
+
+    suspend fun addNetworkCardsBatch(
+        categoryId: Long,
+        categoryName: String,
+        purchasePrice: Double,
+        salePrice: Double,
+        cardNumbers: List<String>
+    ): Int {
+        val cleaned = cardNumbers.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleaned.isEmpty()) return 0
+        return db.withTransaction {
+            val existingSet = networkCardsDao.getCardsSync().map { it.cardNumber.trim() }.toHashSet()
+            val toInsert = cleaned.filter { !existingSet.contains(it) }.map { num ->
+                NetworkCardEntity(
+                    categoryId = categoryId,
+                    categoryName = categoryName.trim(),
+                    cardNumber = num,
+                    purchasePrice = round2(purchasePrice),
+                    salePrice = round2(salePrice),
+                    status = "AVAILABLE"
+                )
+            }
+            if (toInsert.isNotEmpty()) {
+                networkCardsDao.insertCards(toInsert)
+            }
+            toInsert.size
+        }
+    }
+
+    suspend fun updateNetworkCard(card: NetworkCardEntity) = networkCardsDao.updateCard(card)
+
+    suspend fun deleteNetworkCard(card: NetworkCardEntity) = networkCardsDao.deleteCard(card)
+
+    suspend fun nextNetworkCardSaleNumber(): String {
+        val existing = networkCardsDao.getSalesSync()
+        val maxNum = existing.mapNotNull { it.invoiceNumber.removePrefix("NET-").toIntOrNull() }.maxOrNull() ?: 0
+        return String.format(Locale.US, "NET-%05d", maxNum + 1)
+    }
+
+    suspend fun sellNetworkCard(
+        categoryId: Long,
+        specificCardId: Long? = null,
+        customerId: Long = 0,
+        customerName: String = "عميل نقدي",
+        customerPhone: String = "",
+        paymentMethod: String = "CASH",
+        walletName: String = "",
+        walletNoticeNumber: String = "",
+        saleDate: String = todayFormatted(),
+        notes: String = ""
+    ): NetworkCardSaleEntity? {
+        return db.withTransaction {
+            val card = if (specificCardId != null && specificCardId > 0L) {
+                networkCardsDao.getCardById(specificCardId)?.takeIf { it.status == "AVAILABLE" }
+            } else {
+                networkCardsDao.getFirstAvailableCardInCategory(categoryId)
+            } ?: return@withTransaction null
+
+            val cleanCustomer = customerName.trim().ifBlank { "عميل نقدي" }
+            val resolvedCustomerId = if (customerId == 0L && cleanCustomer != "عميل نقدي") {
+                val found = if (customerPhone.isNotBlank()) catalogDao.findCustomerByPhone(customerPhone.trim())
+                else catalogDao.findCustomerByName(cleanCustomer)
+                found?.id ?: catalogDao.insertCustomer(
+                    CustomerEntity(name = cleanCustomer, phone = customerPhone.trim())
+                )
+            } else customerId
+
+            val invNum = nextNetworkCardSaleNumber()
+            val salePrice = round2(card.salePrice)
+            val purchasePrice = round2(card.purchasePrice)
+            val profit = round2(salePrice - purchasePrice)
+
+            val sale = NetworkCardSaleEntity(
+                invoiceNumber = invNum,
+                categoryId = card.categoryId,
+                categoryName = card.categoryName,
+                cardId = card.id,
+                cardNumber = card.cardNumber,
+                customerId = resolvedCustomerId,
+                customerName = cleanCustomer,
+                customerPhone = customerPhone.trim(),
+                paymentMethod = paymentMethod,
+                walletName = walletName,
+                walletNoticeNumber = walletNoticeNumber,
+                saleDate = saleDate,
+                purchasePrice = purchasePrice,
+                salePrice = salePrice,
+                profit = profit,
+                notes = notes.trim()
+            )
+            val saleId = networkCardsDao.insertSale(sale)
+            networkCardsDao.updateCard(
+                card.copy(
+                    status = "SOLD",
+                    soldInvoiceId = saleId,
+                    customerName = cleanCustomer,
+                    soldAt = System.currentTimeMillis()
+                )
+            )
+
+            if (salePrice > 0.0) {
+                val isCredit = paymentMethod == "CREDIT"
+                val debitCode = if (isCredit) "1002" else "1001"
+                val debitName = if (isCredit) "ذمم العملاء (المدينون)" else "الصندوق الرئيسي (النقدية)"
+                accountingDao.adjustAccountBalance(debitCode, salePrice)
+                accountingDao.adjustAccountBalance("4001", salePrice)
+                accountingDao.insertJournalEntry(
+                    JournalEntryEntity(
+                        entryNumber = nextJournalNumber(),
+                        entryDate = saleDate,
+                        description = "بيع كرت شبكة ($invNum) - ${card.categoryName} - $cleanCustomer",
+                        referenceType = "NETWORK_CARD",
+                        referenceNumber = invNum,
+                        debitAccountCode = debitCode,
+                        debitAccountName = debitName,
+                        creditAccountCode = "4001",
+                        creditAccountName = "إيرادات المبيعات والخدمات",
+                        amount = salePrice
+                    )
+                )
+            }
+            sale.copy(id = saleId)
+        }
+    }
+
+    suspend fun deleteNetworkCardSale(sale: NetworkCardSaleEntity) {
+        db.withTransaction {
+            val card = networkCardsDao.getCardById(sale.cardId)
+            if (card != null) {
+                networkCardsDao.updateCard(
+                    card.copy(status = "AVAILABLE", soldInvoiceId = 0, customerName = "", soldAt = 0)
+                )
+            }
+            if (sale.salePrice > 0.0) {
+                val debitCode = if (sale.paymentMethod == "CREDIT") "1002" else "1001"
+                accountingDao.adjustAccountBalance(debitCode, -sale.salePrice)
+                accountingDao.adjustAccountBalance("4001", -sale.salePrice)
+                accountingDao.deleteJournalByRef("NETWORK_CARD", sale.invoiceNumber)
+            }
+            networkCardsDao.deleteSale(sale)
+        }
+    }
+
+    // --- Returns Module (قسم المرتجعات المتزامن) ---
+    suspend fun nextReturnNumber(returnType: String): String {
+        val prefix = if (returnType == "PURCHASE_RETURN") "PR-" else "SR-"
+        val existing = returnsClosingDao.getReturnsSync()
+        val maxNum = existing.filter { it.returnType == returnType }
+            .mapNotNull { it.returnNumber.removePrefix(prefix).toIntOrNull() }
+            .maxOrNull() ?: 0
+        return String.format(Locale.US, "%s%05d", prefix, maxNum + 1)
+    }
+
+    suspend fun getReturnWithItems(returnId: Long): Pair<ReturnInvoiceEntity, List<ReturnItemEntity>>? {
+        val inv = returnsClosingDao.getReturnById(returnId) ?: return null
+        val items = returnsClosingDao.getReturnItems(returnId)
+        return inv to items
+    }
+
+    suspend fun saveReturnInvoice(returnInv: ReturnInvoiceEntity, items: List<ReturnItemEntity>): Long {
+        return db.withTransaction {
+            if (returnInv.id > 0L) reverseReturnImpact(returnInv.id)
+
+            val computedTotal = round2(items.sumOf { round2(it.quantity * it.unitPrice) })
+            val savedId = returnsClosingDao.insertReturn(returnInv.copy(totalAmount = computedTotal))
+            returnsClosingDao.deleteReturnItems(savedId)
+            val boundItems = items.map {
+                it.copy(id = 0, returnInvoiceId = savedId, lineTotal = round2(it.quantity * it.unitPrice))
+            }
+            returnsClosingDao.insertReturnItems(boundItems)
+
+            val defaultWh = catalogDao.getWarehousesSync().firstOrNull()
+            val isSaleReturn = returnInv.returnType == "SALE_RETURN"
+            var totalCost = 0.0
+
+            boundItems.forEach { item ->
+                if (item.productId > 0L && item.quantity > 0.0) {
+                    val prod = catalogDao.getProductById(item.productId)
+                    if (prod != null) {
+                        val delta = if (isSaleReturn) item.quantity else -item.quantity
+                        val newQty = (prod.currentQuantity + delta).coerceAtLeast(0.0)
+                        val actualDelta = newQty - prod.currentQuantity
+                        catalogDao.adjustProductQuantity(prod.id, actualDelta)
+                        if (isSaleReturn) {
+                            catalogDao.adjustProductSoldQty(prod.id, -item.quantity)
+                            totalCost += round2(item.quantity * prod.purchasePrice)
+                        }
+                        accountingDao.insertStockMovement(
+                            StockMovementEntity(
+                                productId = prod.id,
+                                productName = prod.name,
+                                warehouseId = prod.warehouseId,
+                                warehouseName = defaultWh?.name ?: "المستودع الرئيسي",
+                                movementType = if (isSaleReturn) "SALE_RETURN" else "PURCHASE_RETURN",
+                                quantityDelta = actualDelta,
+                                balanceAfter = newQty,
+                                referenceNumber = returnInv.returnNumber,
+                                notes = "${if (isSaleReturn) "مرتجع مبيعات" else "مرتجع مشتريات"} - ${returnInv.partyName}"
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (computedTotal > 0.0) {
+                if (isSaleReturn) {
+                    val creditCode = if (returnInv.refundMethod == "CREDIT_ADJUST") "1002" else "1001"
+                    val creditName = if (returnInv.refundMethod == "CREDIT_ADJUST") "ذمم العملاء (المدينون)" else "الصندوق الرئيسي (النقدية)"
+                    accountingDao.adjustAccountBalance("4001", -computedTotal)
+                    accountingDao.adjustAccountBalance(creditCode, -computedTotal)
+                    if (totalCost > 0.0) {
+                        accountingDao.adjustAccountBalance("1003", totalCost)
+                        accountingDao.adjustAccountBalance("5001", -totalCost)
+                    }
+                    accountingDao.insertJournalEntry(
+                        JournalEntryEntity(
+                            entryNumber = nextJournalNumber(),
+                            entryDate = returnInv.returnDate,
+                            description = "مرتجع مبيعات ${returnInv.returnNumber} - ${returnInv.partyName}",
+                            referenceType = "RETURN",
+                            referenceNumber = returnInv.returnNumber,
+                            debitAccountCode = "4001",
+                            debitAccountName = "إيرادات المبيعات والخدمات",
+                            creditAccountCode = creditCode,
+                            creditAccountName = creditName,
+                            amount = computedTotal
+                        )
+                    )
+                } else {
+                    val debitCode = if (returnInv.refundMethod == "CREDIT_ADJUST") "2001" else "1001"
+                    val debitName = if (returnInv.refundMethod == "CREDIT_ADJUST") "ذمم الموردين (الدائنون)" else "الصندوق الرئيسي (النقدية)"
+                    accountingDao.adjustAccountBalance("1003", -computedTotal)
+                    accountingDao.adjustAccountBalance(debitCode, if (debitCode == "2001") -computedTotal else computedTotal)
+                    accountingDao.insertJournalEntry(
+                        JournalEntryEntity(
+                            entryNumber = nextJournalNumber(),
+                            entryDate = returnInv.returnDate,
+                            description = "مرتجع مشتريات ${returnInv.returnNumber} - ${returnInv.partyName}",
+                            referenceType = "RETURN",
+                            referenceNumber = returnInv.returnNumber,
+                            debitAccountCode = debitCode,
+                            debitAccountName = debitName,
+                            creditAccountCode = "1003",
+                            creditAccountName = "المخزون السلعي",
+                            amount = computedTotal
+                        )
+                    )
+                }
+            }
+            savedId
+        }
+    }
+
+    suspend fun deleteReturnInvoice(returnId: Long) {
+        db.withTransaction {
+            reverseReturnImpact(returnId)
+            returnsClosingDao.deleteReturnItems(returnId)
+            returnsClosingDao.deleteReturnById(returnId)
+        }
+    }
+
+    private suspend fun reverseReturnImpact(returnId: Long) {
+        val old = returnsClosingDao.getReturnById(returnId) ?: return
+        val isSaleReturn = old.returnType == "SALE_RETURN"
+        var totalCost = 0.0
+        returnsClosingDao.getReturnItems(returnId).forEach { item ->
+            if (item.productId > 0L) {
+                val prod = catalogDao.getProductById(item.productId)
+                val reverseDelta = if (isSaleReturn) -item.quantity else item.quantity
+                catalogDao.adjustProductQuantity(item.productId, reverseDelta)
+                if (isSaleReturn) {
+                    catalogDao.adjustProductSoldQty(item.productId, item.quantity)
+                    if (prod != null) totalCost += round2(item.quantity * prod.purchasePrice)
+                }
+            }
+        }
+        if (old.totalAmount > 0.0) {
+            if (isSaleReturn) {
+                val creditCode = if (old.refundMethod == "CREDIT_ADJUST") "1002" else "1001"
+                accountingDao.adjustAccountBalance("4001", old.totalAmount)
+                accountingDao.adjustAccountBalance(creditCode, old.totalAmount)
+                if (totalCost > 0.0) {
+                    accountingDao.adjustAccountBalance("1003", -totalCost)
+                    accountingDao.adjustAccountBalance("5001", totalCost)
+                }
+            } else {
+                val debitCode = if (old.refundMethod == "CREDIT_ADJUST") "2001" else "1001"
+                accountingDao.adjustAccountBalance("1003", old.totalAmount)
+                accountingDao.adjustAccountBalance(debitCode, if (debitCode == "2001") old.totalAmount else -old.totalAmount)
+            }
+            accountingDao.deleteJournalByRef("RETURN", old.returnNumber)
+        }
+    }
+
+    // --- Customer Debts & Collection (الديون والذمم) ---
+    suspend fun collectCustomerDebt(
+        customerId: Long,
+        customerName: String,
+        amount: Double,
+        date: String,
+        paymentMethod: String = "CASH",
+        walletName: String = "",
+        walletNoticeNumber: String = "",
+        notes: String = ""
+    ): Long {
+        return addVoucher(
+            type = "DEBT_PAYMENT",
+            amount = amount,
+            date = date,
+            partyType = "CUSTOMER",
+            partyId = customerId,
+            partyName = customerName,
+            category = "سداد دين عميل",
+            paymentMethod = paymentMethod,
+            walletName = walletName,
+            walletNoticeNumber = walletNoticeNumber,
+            referenceNumber = "DEBT-$customerId",
+            notes = notes
+        )
+    }
+
+    // --- Daily Closing (الإغلاق اليومي المستقل) ---
+    suspend fun nextClosingNumber(): String {
+        val existing = returnsClosingDao.getDailyClosingsSync()
+        val maxNum = existing.mapNotNull { it.closingNumber.removePrefix("CLOSE-").toIntOrNull() }.maxOrNull() ?: 0
+        return String.format(Locale.US, "CLOSE-%05d", maxNum + 1)
+    }
+
+    suspend fun buildLiveDailyClosingDraft(
+        sinceTimestamp: Long,
+        closingDate: String,
+        closingTime: String,
+        resetCountersApplied: Boolean,
+        notes: String = ""
+    ): DailyClosingEntity {
+        val now = System.currentTimeMillis()
+        val salesList = invoiceDao.getSalesSync().filter {
+            it.status == "COMPLETED" && it.invoiceTimestamp >= sinceTimestamp &&
+                (sinceTimestamp > 0L || it.invoiceDate == closingDate)
+        }
+        val allSaleItems = invoiceDao.getAllSaleItemsSync()
+        val saleIds = salesList.map { it.id }.toHashSet()
+        val matchedSaleItems = allSaleItems.filter { saleIds.contains(it.saleInvoiceId) }
+        val salesTotal = round2(salesList.sumOf { it.totalAmount })
+        val salesCost = round2(matchedSaleItems.sumOf { round2(it.quantity * it.costPriceAtSale) })
+        val salesProfit = round2(salesTotal - salesCost)
+
+        val laundryList = invoiceDao.getLaundryInvoicesSync().filter {
+            it.invoiceTimestamp >= sinceTimestamp && (sinceTimestamp > 0L || it.invoiceDate == closingDate)
+        }
+        val laundryTotal = round2(laundryList.sumOf { it.totalAmount })
+
+        val cardSalesList = networkCardsDao.getSalesSync().filter {
+            it.timestamp >= sinceTimestamp && (sinceTimestamp > 0L || it.saleDate == closingDate)
+        }
+        val cardsTotal = round2(cardSalesList.sumOf { it.salePrice })
+        val cardsProfit = round2(cardSalesList.sumOf { it.profit })
+
+        val returnsList = returnsClosingDao.getReturnsSync().filter {
+            it.returnType == "SALE_RETURN" && it.timestamp >= sinceTimestamp && (sinceTimestamp > 0L || it.returnDate == closingDate)
+        }
+        val returnsTotal = round2(returnsList.sumOf { it.totalAmount })
+
+        val expensesList = accountingDao.getVouchersSync().filter {
+            (it.type == "EXPENSE" || it.type == "PAYMENT") && it.timestamp >= sinceTimestamp &&
+                (sinceTimestamp > 0L || it.voucherDate == closingDate)
+        }
+        val expensesTotal = round2(expensesList.sumOf { it.amount })
+
+        val cashInHand = round2(accountingDao.getAccountByCode("1001")?.balance ?: 0.0)
+        val grandTotalRevenue = round2(salesTotal + laundryTotal + cardsTotal - returnsTotal)
+        val netProfit = round2(salesProfit + laundryTotal + cardsProfit - expensesTotal - returnsTotal)
+
+        return DailyClosingEntity(
+            closingNumber = nextClosingNumber(),
+            closingDate = closingDate,
+            closingTime = closingTime,
+            periodStartTimestamp = sinceTimestamp,
+            periodEndTimestamp = now,
+            salesCount = salesList.size,
+            salesTotal = salesTotal,
+            salesProfit = salesProfit,
+            laundryCount = laundryList.size,
+            laundryTotal = laundryTotal,
+            cardsCount = cardSalesList.size,
+            cardsTotal = cardsTotal,
+            cardsProfit = cardsProfit,
+            returnsTotal = returnsTotal,
+            expensesTotal = expensesTotal,
+            grandTotalRevenue = grandTotalRevenue,
+            netProfit = netProfit,
+            cashInHand = cashInHand,
+            resetCountersApplied = resetCountersApplied,
+            notes = notes
+        )
+    }
+
+    suspend fun saveDailyClosing(closing: DailyClosingEntity): Long =
+        returnsClosingDao.insertDailyClosing(closing)
+
+    suspend fun deleteDailyClosing(closing: DailyClosingEntity) =
+        returnsClosingDao.deleteDailyClosing(closing)
+
+    // --- Encrypted & Comprehensive Text Backup / Restore (v3) ---
+    suspend fun buildBackupPayload(): BackupPayload {
+        return BackupPayload(
+            version = 3,
+            exportedAt = System.currentTimeMillis(),
             warehouses = catalogDao.getWarehousesSync(),
             categories = catalogDao.getCategoriesSync(),
             units = catalogDao.getUnitsSync(),
@@ -784,16 +1268,40 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             treasuryVouchers = accountingDao.getVouchersSync(),
             stockMovements = accountingDao.getStockMovementsSync(),
             accounts = accountingDao.getAccountsSync(),
-            journalEntries = accountingDao.getJournalEntriesSync()
+            journalEntries = accountingDao.getJournalEntriesSync(),
+            networkCardCategories = networkCardsDao.getCategoriesSync(),
+            networkCards = networkCardsDao.getCardsSync(),
+            networkCardSales = networkCardsDao.getSalesSync(),
+            returnInvoices = returnsClosingDao.getReturnsSync(),
+            returnItems = returnsClosingDao.getAllReturnItemsSync(),
+            dailyClosings = returnsClosingDao.getDailyClosingsSync()
         )
+    }
+
+    suspend fun exportEncryptedBackup(password: String): ByteArray {
+        val payload = buildBackupPayload()
         val plainBytes = json.encodeToString(BackupPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
         return CryptoManager.encryptBackup(plainBytes, password)
+    }
+
+    suspend fun exportTextBackup(): String {
+        val payload = buildBackupPayload()
+        return json.encodeToString(BackupPayload.serializer(), payload)
     }
 
     suspend fun restoreEncryptedBackup(encryptedBytes: ByteArray, password: String) {
         val plainBytes = CryptoManager.decryptBackup(encryptedBytes, password)
         val payload = json.decodeFromString(BackupPayload.serializer(), plainBytes.toString(Charsets.UTF_8))
+        applyBackupPayload(payload)
+    }
 
+    suspend fun restoreTextBackup(textContent: String) {
+        val trimmed = textContent.trim()
+        val payload = json.decodeFromString(BackupPayload.serializer(), trimmed)
+        applyBackupPayload(payload)
+    }
+
+    private suspend fun applyBackupPayload(payload: BackupPayload) {
         db.withTransaction {
             db.clearAllTables()
             payload.warehouses.forEach { catalogDao.insertWarehouse(it) }
@@ -816,6 +1324,12 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             accountingDao.insertStockMovements(payload.stockMovements)
             accountingDao.insertAccounts(payload.accounts)
             accountingDao.insertJournalEntries(payload.journalEntries)
+            payload.networkCardCategories.forEach { networkCardsDao.insertCategory(it) }
+            networkCardsDao.insertCards(payload.networkCards)
+            payload.networkCardSales.forEach { networkCardsDao.insertSale(it) }
+            payload.returnInvoices.forEach { returnsClosingDao.insertReturn(it) }
+            returnsClosingDao.insertReturnItems(payload.returnItems)
+            payload.dailyClosings.forEach { returnsClosingDao.insertDailyClosing(it) }
         }
         ensureSystemSeeded()
     }
@@ -828,6 +1342,8 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
 
         fun todayFormatted(): String = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date())
 
+        fun nowTimeFormatted(): String = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+
         fun currentMonthPrefix(): String = SimpleDateFormat("yyyy/MM", Locale.US).format(Date())
 
         fun formatMoney(value: Double): String = String.format(Locale.US, "%,.2f", round2(value))
@@ -839,6 +1355,109 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             } else {
                 String.format(Locale.US, "%,.2f", rounded)
             }
+        }
+
+        fun computeCustomerDebts(
+            customers: List<CustomerEntity>,
+            sales: List<SaleInvoiceEntity>,
+            laundryInvoices: List<LaundryInvoiceEntity>,
+            cardSales: List<NetworkCardSaleEntity>,
+            returns: List<ReturnInvoiceEntity>,
+            vouchers: List<TreasuryVoucherEntity>
+        ): List<CustomerDebtSummary> {
+            val customerById = customers.associateBy { it.id }
+            val namesSeen = linkedMapOf<String, MutableList<DebtLedgerLine>>()
+            val resolvedCustomerMeta = linkedMapOf<String, CustomerEntity>()
+
+            fun keyFor(cId: Long, cName: String): String {
+                val c = if (cId > 0L) customerById[cId] else customers.firstOrNull { it.name.equals(cName.trim(), ignoreCase = true) }
+                val cleanName = (c?.name ?: cName).trim().ifBlank { "عميل غير محدد" }
+                if (c != null) resolvedCustomerMeta[cleanName] = c
+                return cleanName
+            }
+
+            sales.filter { it.status == "COMPLETED" && it.paymentMethod == "CREDIT" && it.totalAmount > 0.0 }.forEach { s ->
+                val k = keyFor(s.customerId, s.customerName)
+                namesSeen.getOrPut(k) { mutableListOf() }.add(
+                    DebtLedgerLine(
+                        date = s.invoiceDate,
+                        timestamp = s.invoiceTimestamp,
+                        refNumber = s.invoiceNumber,
+                        description = "فاتورة مبيعات آجلة",
+                        debit = round2(s.totalAmount),
+                        credit = 0.0
+                    )
+                )
+            }
+            laundryInvoices.filter { it.paymentMethod == "CREDIT" && it.totalAmount > 0.0 }.forEach { l ->
+                val k = keyFor(l.customerId, l.customerName)
+                namesSeen.getOrPut(k) { mutableListOf() }.add(
+                    DebtLedgerLine(
+                        date = l.invoiceDate,
+                        timestamp = l.invoiceTimestamp,
+                        refNumber = l.invoiceNumber,
+                        description = "فاتورة مغسلة آجلة",
+                        debit = round2(l.totalAmount),
+                        credit = 0.0
+                    )
+                )
+            }
+            cardSales.filter { it.paymentMethod == "CREDIT" && it.salePrice > 0.0 }.forEach { nc ->
+                val k = keyFor(nc.customerId, nc.customerName)
+                namesSeen.getOrPut(k) { mutableListOf() }.add(
+                    DebtLedgerLine(
+                        date = nc.saleDate,
+                        timestamp = nc.timestamp,
+                        refNumber = nc.invoiceNumber,
+                        description = "كرت شبكة آجل (${nc.categoryName})",
+                        debit = round2(nc.salePrice),
+                        credit = 0.0
+                    )
+                )
+            }
+            returns.filter { it.returnType == "SALE_RETURN" && it.refundMethod == "CREDIT_ADJUST" && it.totalAmount > 0.0 }.forEach { r ->
+                val k = keyFor(r.partyId, r.partyName)
+                namesSeen.getOrPut(k) { mutableListOf() }.add(
+                    DebtLedgerLine(
+                        date = r.returnDate,
+                        timestamp = r.timestamp,
+                        refNumber = r.returnNumber,
+                        description = "مرتجع مبيعات خصم من الحساب",
+                        debit = 0.0,
+                        credit = round2(r.totalAmount)
+                    )
+                )
+            }
+            vouchers.filter { it.type == "DEBT_PAYMENT" || (it.type == "RECEIPT" && it.partyType == "CUSTOMER") }.forEach { v ->
+                val k = keyFor(v.partyId, v.partyName)
+                namesSeen.getOrPut(k) { mutableListOf() }.add(
+                    DebtLedgerLine(
+                        date = v.voucherDate,
+                        timestamp = v.timestamp,
+                        refNumber = v.voucherNumber,
+                        description = "سداد دين (${if (v.paymentMethod == "WALLET") v.walletName else "نقدي"})",
+                        debit = 0.0,
+                        credit = round2(v.amount)
+                    )
+                )
+            }
+
+            return namesSeen.map { (name, lines) ->
+                val meta = resolvedCustomerMeta[name]
+                val debitSum = round2(lines.sumOf { it.debit })
+                val creditSum = round2(lines.sumOf { it.credit })
+                val remaining = round2((debitSum - creditSum).coerceAtLeast(0.0))
+                CustomerDebtSummary(
+                    customerId = meta?.id ?: 0L,
+                    customerName = name,
+                    phone = meta?.phone ?: "",
+                    roomNumber = meta?.roomNumber ?: "",
+                    totalDebit = debitSum,
+                    totalPaid = creditSum,
+                    remainingDebt = remaining,
+                    lines = lines.sortedByDescending { it.timestamp }
+                )
+            }.sortedByDescending { it.remainingDebt }
         }
 
         /**

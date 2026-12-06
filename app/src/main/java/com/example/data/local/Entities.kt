@@ -308,8 +308,119 @@ data class JournalEntryEntity(
 )
 
 @Serializable
+@Entity(tableName = "network_card_categories")
+data class NetworkCardCategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val purchasePrice: Double = 0.0,
+    val salePrice: Double = 0.0,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "network_cards")
+data class NetworkCardEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val categoryId: Long,
+    val categoryName: String,
+    val cardNumber: String,
+    val serialNumber: String = "",
+    val purchasePrice: Double = 0.0,
+    val salePrice: Double = 0.0,
+    val status: String = "AVAILABLE", // AVAILABLE, SOLD
+    val soldInvoiceId: Long = 0,
+    val customerName: String = "",
+    val soldAt: Long = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "network_card_sales")
+data class NetworkCardSaleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val invoiceNumber: String,
+    val categoryId: Long,
+    val categoryName: String,
+    val cardId: Long,
+    val cardNumber: String,
+    val customerId: Long = 0,
+    val customerName: String = "عميل نقدي",
+    val customerPhone: String = "",
+    val paymentMethod: String = "CASH", // CASH, CREDIT, WALLET
+    val walletName: String = "",
+    val walletNoticeNumber: String = "",
+    val saleDate: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val purchasePrice: Double = 0.0,
+    val salePrice: Double = 0.0,
+    val profit: Double = 0.0,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "return_invoices")
+data class ReturnInvoiceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val returnNumber: String,
+    val returnType: String = "SALE_RETURN", // SALE_RETURN, PURCHASE_RETURN
+    val originalInvoiceId: Long = 0,
+    val originalInvoiceNumber: String = "",
+    val partyId: Long = 0,
+    val partyName: String = "",
+    val returnDate: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val refundMethod: String = "CASH", // CASH, CREDIT_ADJUST, WALLET
+    val walletName: String = "",
+    val walletNoticeNumber: String = "",
+    val totalAmount: Double = 0.0,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "return_items")
+data class ReturnItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val returnInvoiceId: Long,
+    val productId: Long = 0,
+    val productName: String,
+    val quantity: Double,
+    val unitPrice: Double,
+    val lineTotal: Double
+)
+
+@Serializable
+@Entity(tableName = "daily_closings")
+data class DailyClosingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val closingNumber: String,
+    val closingDate: String,
+    val closingTime: String,
+    val periodStartTimestamp: Long = 0,
+    val periodEndTimestamp: Long = System.currentTimeMillis(),
+    val salesCount: Int = 0,
+    val salesTotal: Double = 0.0,
+    val salesProfit: Double = 0.0,
+    val laundryCount: Int = 0,
+    val laundryTotal: Double = 0.0,
+    val cardsCount: Int = 0,
+    val cardsTotal: Double = 0.0,
+    val cardsProfit: Double = 0.0,
+    val returnsTotal: Double = 0.0,
+    val expensesTotal: Double = 0.0,
+    val grandTotalRevenue: Double = 0.0,
+    val netProfit: Double = 0.0,
+    val cashInHand: Double = 0.0,
+    val resetCountersApplied: Boolean = false,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 data class BackupPayload(
-    val version: Int = 2,
+    val version: Int = 3,
     val exportedAt: Long = System.currentTimeMillis(),
     val warehouses: List<WarehouseEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -330,5 +441,11 @@ data class BackupPayload(
     val treasuryVouchers: List<TreasuryVoucherEntity> = emptyList(),
     val stockMovements: List<StockMovementEntity> = emptyList(),
     val accounts: List<AccountEntity> = emptyList(),
-    val journalEntries: List<JournalEntryEntity> = emptyList()
+    val journalEntries: List<JournalEntryEntity> = emptyList(),
+    val networkCardCategories: List<NetworkCardCategoryEntity> = emptyList(),
+    val networkCards: List<NetworkCardEntity> = emptyList(),
+    val networkCardSales: List<NetworkCardSaleEntity> = emptyList(),
+    val returnInvoices: List<ReturnInvoiceEntity> = emptyList(),
+    val returnItems: List<ReturnItemEntity> = emptyList(),
+    val dailyClosings: List<DailyClosingEntity> = emptyList()
 )

@@ -39,7 +39,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.data.local.ElectronicWalletEntity
+import com.example.data.local.ProductEntity
 import com.example.data.prefs.AppSettings
+import com.example.data.repository.AbotalalRepository
 import com.example.ui.AbotalalViewModel
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -55,11 +57,27 @@ fun BackupScreen(
     viewModel: AbotalalViewModel,
     onBack: () -> Unit
 ) {
+    val settings by viewModel.settings.collectAsState()
+    val localBackups by viewModel.localBackups.collectAsState()
     val context = LocalContext.current
+
+    var backupFormat by remember { mutableStateOf("ENCRYPTED") } // ENCRYPTED, TEXT
     var backupPassword by remember { mutableStateOf("") }
     var restorePassword by remember { mutableStateOf("") }
 
-    val exportLauncher = rememberLauncherForActivityResult(
+    var autoEnabled by remember(settings) { mutableStateOf(settings.autoBackupEnabled) }
+    var autoFreq by remember(settings) { mutableStateOf(settings.autoBackupFrequency) }
+    var autoHour by remember(settings) { mutableIntStateOf(settings.autoBackupHour) }
+    var autoMinute by remember(settings) { mutableIntStateOf(settings.autoBackupMinute) }
+    var autoFormat by remember(settings) { mutableStateOf(settings.autoBackupFormat) }
+    var reminderEnabled by remember(settings) { mutableStateOf(settings.backupReminderEnabled) }
+    var reminderDays by remember(settings) { mutableIntStateOf(settings.backupReminderDays) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshLocalBackups()
+    }
+
+    val exportEncryptedLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
@@ -67,11 +85,27 @@ fun BackupScreen(
         }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val exportTextLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportTextBackup(context, uri)
+        }
+    }
+
+    val importEncryptedLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             viewModel.restoreEncryptedBackup(context, uri, restorePassword)
+        }
+    }
+
+    val importTextLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreTextBackup(context, uri)
         }
     }
 
@@ -82,7 +116,7 @@ fun BackupScreen(
     ) {
         AbotalalSubScreenHeader(
             title = "النسخ الاحتياطي",
-            subtitle = "تأمين البيانات بتشفير AES-256-GCM",
+            subtitle = "النسخ التلقائي والتشفير المحاسبي الشامل",
             icon = Icons.Default.CloudDone,
             onLogoClick = onBack
         )
@@ -106,69 +140,249 @@ fun BackupScreen(
                     Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = StatusCompletedGreen, modifier = Modifier.size(34.dp))
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("قاعدة البيانات مشفرة بالكامل (SQLCipher AES-256)", fontWeight = FontWeight.Bold, color = StatusCompletedGreen, fontSize = 13.5.sp)
-                        Text("مفتاح التشفير محفوظ داخل Android Keystore المحمي على الجهاز ويعمل 100% بدون إنترنت.", color = BrandNavyText, fontSize = 11.5.sp)
+                        Text("نسخ احتياطي محاسبي شامل (كافة الأقسام والقيود)", fontWeight = FontWeight.Bold, color = StatusCompletedGreen, fontSize = 13.sp)
+                        val lastStr = if (settings.lastBackupTimestamp > 0L) {
+                            SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(settings.lastBackupTimestamp))
+                        } else "لم يتم أخذ نسخة بعد"
+                        Text("آخر نسخة احتياطية: $lastStr", color = BrandNavyText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            AbotalalTabCard(tabTitle = "تصدير نسخة احتياطية مشفرة", tabIcon = Icons.Default.Backup) {
+            // Export Manual Backup (Two Formats)
+            AbotalalTabCard(tabTitle = "إنشاء نسخة احتياطية فخمة وشاملة", tabIcon = Icons.Default.Backup) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "أدخل كلمة مرور لتشفير ملف النسخة الاحتياطية (تُستخدم عند الاستعادة):",
-                        color = BrandNavyText,
-                        fontSize = 12.5.sp
-                    )
-                    AbotalalInputField(
-                        value = backupPassword,
-                        onValueChange = { backupPassword = it },
-                        placeholder = "كلمة مرور التشفير (4 أحرف فأكثر) *",
-                        leadingIcon = Icons.Default.Lock
-                    )
-                    GlossyActionButton(
-                        text = "حفظ النسخة المشفرة (.abotalal)",
-                        icon = Icons.Default.UploadFile,
-                        onClick = {
-                            if (backupPassword.length < 4) {
-                                viewModel.showMessage("يرجى إدخال كلمة مرور من 4 أحرف على الأقل")
-                            } else {
+                    Text("اختر صيغة ملف النسخة الاحتياطية:", fontWeight = FontWeight.Bold, color = BrandNavyText, fontSize = 12.5.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilterChip(
+                            selected = backupFormat == "ENCRYPTED",
+                            onClick = { backupFormat = "ENCRYPTED" },
+                            label = { Text("محاسبية مشفرة (.abotalal)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = backupFormat == "TEXT",
+                            onClick = { backupFormat = "TEXT" },
+                            label = { Text("نصية شاملة (.json)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (backupFormat == "ENCRYPTED") {
+                        AbotalalInputField(
+                            value = backupPassword,
+                            onValueChange = { backupPassword = it },
+                            placeholder = "كلمة مرور التشفير AES-256 (4 أحرف فأكثر) *",
+                            leadingIcon = Icons.Default.Lock
+                        )
+                        GlossyActionButton(
+                            text = "حفظ وتصدير النسخة المشفرة (.abotalal)",
+                            icon = Icons.Default.UploadFile,
+                            onClick = {
+                                if (backupPassword.length < 4) {
+                                    viewModel.showMessage("يرجى إدخال كلمة مرور من 4 أحرف على الأقل")
+                                } else {
+                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                    exportEncryptedLauncher.launch("AbotalalSoft_Backup_$stamp.abotalal")
+                                }
+                            },
+                            verticalLayout = false,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "الصيغة النصية الشاملة (JSON) تحفظ كامل البيانات والقيود والفواتير وكروت الشبكات في ملف مقروء قياسي.",
+                            color = BrandMutedText,
+                            fontSize = 11.5.sp
+                        )
+                        GlossyActionButton(
+                            text = "حفظ وتصدير النسخة النصية الشاملة (.json)",
+                            icon = Icons.Default.Description,
+                            onClick = {
                                 val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                exportLauncher.launch("AbotalalSoft_Backup_$stamp.abotalal")
-                            }
-                        },
-                        verticalLayout = false,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                                exportTextLauncher.launch("AbotalalSoft_FullBackup_$stamp.json")
+                            },
+                            verticalLayout = false,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 
-            AbotalalTabCard(tabTitle = "استعادة نسخة احتياطية مشفرة", tabIcon = Icons.Default.Restore) {
+            // Auto Backup & Reminder Settings
+            AbotalalTabCard(tabTitle = "النسخ الاحتياطي المحلي التلقائي والتذكير", tabIcon = Icons.Default.Schedule) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "أدخل كلمة مرور فك التشفير ثم اختر ملف النسخة الاحتياطية:",
-                        color = BrandNavyText,
-                        fontSize = 12.5.sp
-                    )
+                    ModuleToggleRow("تفعيل النسخ الاحتياطي التلقائي المحلي", autoEnabled) { autoEnabled = it }
+
+                    if (autoEnabled) {
+                        Text("التكرار التلقائي:", fontWeight = FontWeight.Bold, color = BrandNavyText, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilterChip(
+                                selected = autoFreq == "DAILY",
+                                onClick = { autoFreq = "DAILY" },
+                                label = { Text("يومياً", fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = autoFreq == "WEEKLY",
+                                onClick = { autoFreq = "WEEKLY" },
+                                label = { Text("أسبوعياً", fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Text(
+                            text = "توقيت النسخ التلقائي: ${String.format(Locale.US, "%02d:%02d", autoHour, autoMinute)}",
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlueDark,
+                            fontSize = 12.5.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(9 to "09:00", 14 to "14:00", 21 to "21:00", 23 to "23:00").forEach { (h, label) ->
+                                FilterChip(
+                                    selected = autoHour == h && autoMinute == 0,
+                                    onClick = { autoHour = h; autoMinute = 0 },
+                                    label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        Text("صيغة النسخ التلقائي:", fontWeight = FontWeight.Bold, color = BrandNavyText, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilterChip(
+                                selected = autoFormat == "ENCRYPTED",
+                                onClick = { autoFormat = "ENCRYPTED" },
+                                label = { Text("مشفرة .abotalal", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = autoFormat == "TEXT",
+                                onClick = { autoFormat = "TEXT" },
+                                label = { Text("نصية .json", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = BrandDivider)
+                    ModuleToggleRow("التذكير بالنسخ الاحتياطي عبر الإشعارات", reminderEnabled) { reminderEnabled = it }
+                    if (reminderEnabled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(1, 3, 7, 14).forEach { days ->
+                                FilterChip(
+                                    selected = reminderDays == days,
+                                    onClick = { reminderDays = days },
+                                    label = { Text("كل $days يوم", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlossyActionButton(
+                            text = "حفظ الجدولة",
+                            icon = Icons.Default.Save,
+                            isRed = true,
+                            onClick = {
+                                viewModel.updateSettings(
+                                    settings.copy(
+                                        autoBackupEnabled = autoEnabled,
+                                        autoBackupFrequency = autoFreq,
+                                        autoBackupHour = autoHour,
+                                        autoBackupMinute = autoMinute,
+                                        autoBackupFormat = autoFormat,
+                                        backupReminderEnabled = reminderEnabled,
+                                        backupReminderDays = reminderDays
+                                    )
+                                )
+                            },
+                            verticalLayout = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlossyActionButton(
+                            text = "نسخة محلية الآن",
+                            icon = Icons.Default.SaveAlt,
+                            onClick = { viewModel.createLocalAutoBackupNow(autoFormat) },
+                            verticalLayout = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Local Auto-Backups Archive
+            if (localBackups.isNotEmpty()) {
+                AbotalalTabCard(tabTitle = "أرشيف النسخ المحلية التلقائية (${localBackups.size})", tabIcon = Icons.Default.FolderCopy) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val sdf = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+                        localBackups.forEach { file ->
+                            val sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(BrandSurfaceSoft)
+                                    .border(1.dp, BrandBlueBorder, RoundedCornerShape(10.dp))
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (file.name.endsWith(".json")) Icons.Default.Description else Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = BrandBluePrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(file.name, fontWeight = FontWeight.Bold, color = BrandNavyText, fontSize = 11.5.sp)
+                                    Text("${sdf.format(Date(file.lastModified()))} • $sizeKb KB", color = BrandMutedText, fontSize = 10.5.sp)
+                                }
+                                TextButton(onClick = { viewModel.restoreLocalBackupFile(file) }) {
+                                    Text("استعادة", color = StatusCompletedGreen, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                }
+                                IconButton(onClick = { viewModel.deleteLocalBackupFile(file) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = BrandRedPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Restore from External File
+            AbotalalTabCard(tabTitle = "استعادة نسخة من ملف خارجي", tabIcon = Icons.Default.Restore) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AbotalalInputField(
                         value = restorePassword,
                         onValueChange = { restorePassword = it },
-                        placeholder = "كلمة مرور فك التشفير *",
+                        placeholder = "كلمة المرور (للملفات المشفرة .abotalal فقط)",
                         leadingIcon = Icons.Default.Key
                     )
-                    GlossyActionButton(
-                        text = "اختيار ملف واستعادة البيانات",
-                        icon = Icons.Default.DownloadForOffline,
-                        isRed = true,
-                        onClick = {
-                            if (restorePassword.isBlank()) {
-                                viewModel.showMessage("يرجى إدخال كلمة مرور فك التشفير أولاً")
-                            } else {
-                                importLauncher.launch(arrayOf("*/*"))
-                            }
-                        },
-                        verticalLayout = false,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlossyActionButton(
+                            text = "استعادة مشفرة",
+                            icon = Icons.Default.DownloadForOffline,
+                            isRed = true,
+                            onClick = {
+                                if (restorePassword.isBlank()) {
+                                    viewModel.showMessage("يرجى إدخال كلمة مرور فك التشفير أولاً")
+                                } else {
+                                    importEncryptedLauncher.launch(arrayOf("*/*"))
+                                }
+                            },
+                            verticalLayout = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlossyActionButton(
+                            text = "استعادة نصية JSON",
+                            icon = Icons.Default.FileOpen,
+                            onClick = { importTextLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            verticalLayout = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -196,9 +410,10 @@ fun SettingsScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val wallets by viewModel.wallets.collectAsState()
+    val products by viewModel.products.collectAsState()
     val context = LocalContext.current
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0: المنشأة, 1: الأقسام, 2: المحافظ, 3: الإشعارات والصلاحيات, 4: الأمان
+    var activeTab by remember { mutableIntStateOf(0) } // 0: المنشأة والإغلاق, 1: تعديل الأسعار, 2: الأقسام, 3: المحافظ, 4: الإشعارات والتذكير, 5: الأمان
 
     // Tab 0 fields
     var companyName by remember(settings) { mutableStateOf(settings.companyName) }
@@ -211,20 +426,27 @@ fun SettingsScreen(
     var purchasePrefix by remember(settings) { mutableStateOf(settings.purchasePrefix) }
     var laundryPrefix by remember(settings) { mutableStateOf(settings.laundryPrefix) }
 
-    // Tab 1 module toggles
+    // Tab 1 Price Manager
+    var priceSearchQuery by remember { mutableStateOf("") }
+    var editingPriceProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var editPurchasePrice by remember { mutableStateOf("") }
+    var editSalePrice by remember { mutableStateOf("") }
+    var editWholesalePrice by remember { mutableStateOf("") }
+
+    // Tab 2 module toggles & shared draft
     var draftSettings by remember(settings) { mutableStateOf(settings) }
 
-    // Tab 2 Wallets dialog
+    // Tab 3 Wallets dialog
     var editingWallet by remember { mutableStateOf<ElectronicWalletEntity?>(null) }
     var showWalletDialog by remember { mutableStateOf(false) }
     var wName by remember { mutableStateOf("") }
     var wAccount by remember { mutableStateOf("") }
     var wImageUri by remember { mutableStateOf("") }
 
-    // Tab 3 permission status refresh counter
+    // Tab 4 permission status refresh counter
     var permRefreshKey by remember { mutableIntStateOf(0) }
 
-    // Tab 4 PIN
+    // Tab 5 PIN
     var newPin by remember { mutableStateOf("") }
 
     val walletPhotoPicker = rememberLauncherForActivityResult(
@@ -272,7 +494,7 @@ fun SettingsScreen(
     ) {
         AbotalalSubScreenHeader(
             title = "الإعدادات المتقدمة",
-            subtitle = "التحكم بالأقسام والمحافظ والإشعارات والصلاحيات",
+            subtitle = "الأسعار والأقسام والإغلاق والتنبيهات والصلاحيات",
             icon = Icons.Default.Settings,
             onLogoClick = { onNavigate("dashboard") }
         )
@@ -286,11 +508,12 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(
-                Triple(0, "المنشأة والفواتير", Icons.Default.Store),
-                Triple(1, "التحكم بالأقسام", Icons.Default.Widgets),
-                Triple(2, "المحافظ الإلكترونية", Icons.Default.AccountBalanceWallet),
-                Triple(3, "الإشعارات والصلاحيات", Icons.Default.NotificationsActive),
-                Triple(4, "الأمان و PIN", Icons.Default.Security)
+                Triple(0, "المنشأة والإغلاق", Icons.Default.Store),
+                Triple(1, "تعديل الأسعار", Icons.Default.PriceChange),
+                Triple(2, "التحكم بالأقسام", Icons.Default.Widgets),
+                Triple(3, "المحافظ الإلكترونية", Icons.Default.AccountBalanceWallet),
+                Triple(4, "الإشعارات والتذكير", Icons.Default.NotificationsActive),
+                Triple(5, "الأمان و PIN", Icons.Default.Security)
             ).forEach { (idx, title, icon) ->
                 GlossyActionButton(
                     text = title,
@@ -332,8 +555,24 @@ fun SettingsScreen(
                                 AbotalalInputField(purchasePrefix, { purchasePrefix = it }, "المشتريات (P-)", modifier = Modifier.weight(1f))
                                 AbotalalInputField(laundryPrefix, { laundryPrefix = it }, "المغسلة (L-)", modifier = Modifier.weight(1f))
                             }
+                        }
+                    }
+
+                    AbotalalTabCard(tabTitle = "التحكم بالإغلاق اليومي", tabIcon = Icons.Default.LockClock) {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ModuleToggleRow("تفعيل نظام الإغلاق اليومي", draftSettings.dailyClosingEnabled) {
+                                draftSettings = draftSettings.copy(dailyClosingEnabled = it)
+                            }
+                            ModuleToggleRow("تصفير عداد المبيعات والمشتريات عند كل إغلاق", draftSettings.dailyClosingResetCounters) {
+                                draftSettings = draftSettings.copy(dailyClosingResetCounters = it)
+                            }
+                            Text(
+                                text = "عند تفعيل التصفير، تبدأ إحصائيات اليوم الجديد من الصفر مباشرة بعد حفظ الإغلاق اليومي.",
+                                color = BrandMutedText,
+                                fontSize = 11.5.sp
+                            )
                             GlossyActionButton(
-                                text = "حفظ إعدادات المنشأة والفواتير",
+                                text = "حفظ إعدادات المنشأة والإغلاق",
                                 icon = Icons.Default.Save,
                                 isRed = true,
                                 onClick = { viewModel.updateSettings(buildUpdatedSettings()) },
@@ -345,6 +584,64 @@ fun SettingsScreen(
                 }
 
                 1 -> {
+                    AbotalalTabCard(tabTitle = "إدارة وتعديل أسعار المنتجات (متزامن)", tabIcon = Icons.Default.PriceChange) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AbotalalInputField(
+                                value = priceSearchQuery,
+                                onValueChange = { priceSearchQuery = it },
+                                placeholder = "ابحث باسم المنتج أو الباركود لتعديل سعره ...",
+                                leadingIcon = Icons.Default.Search
+                            )
+                            val filtered = remember(products, priceSearchQuery) {
+                                if (priceSearchQuery.isBlank()) products
+                                else products.filter {
+                                    it.name.contains(priceSearchQuery, ignoreCase = true) ||
+                                        it.barcode.contains(priceSearchQuery, ignoreCase = true)
+                                }
+                            }
+                            if (filtered.isEmpty()) {
+                                Text("لا توجد منتجات مطابقة", color = BrandMutedText, fontWeight = FontWeight.Bold, modifier = Modifier.padding(12.dp))
+                            } else {
+                                filtered.forEach { prod ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(BrandSurfaceSoft)
+                                            .border(1.dp, BrandBlueBorder, RoundedCornerShape(10.dp))
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(prod.name, fontWeight = FontWeight.Bold, color = BrandNavyText, fontSize = 13.5.sp)
+                                            Text(
+                                                "شراء: ${AbotalalRepository.formatMoney(prod.purchasePrice)} | بيع: ${AbotalalRepository.formatMoney(prod.salePrice)} | جملة: ${AbotalalRepository.formatMoney(prod.wholesalePrice)} ${settings.currency}",
+                                                fontSize = 11.5.sp,
+                                                color = BrandBlueDark,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        GlossyActionButton(
+                                            text = "تعديل",
+                                            icon = Icons.Default.Edit,
+                                            isRed = true,
+                                            onClick = {
+                                                editingPriceProduct = prod
+                                                editPurchasePrice = prod.purchasePrice.toString()
+                                                editSalePrice = prod.salePrice.toString()
+                                                editWholesalePrice = prod.wholesalePrice.toString()
+                                            },
+                                            verticalLayout = false,
+                                            compactHorizontal = true
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
                     AbotalalTabCard(tabTitle = "إظهار وإخفاء أقسام التطبيق", tabIcon = Icons.Default.DashboardCustomize) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -356,6 +653,9 @@ fun SettingsScreen(
                             ModuleToggleRow("المشتريات", draftSettings.showPurchases) { draftSettings = draftSettings.copy(showPurchases = it) }
                             ModuleToggleRow("المستودعات", draftSettings.showWarehouses) { draftSettings = draftSettings.copy(showWarehouses = it) }
                             ModuleToggleRow("المنتجات", draftSettings.showProducts) { draftSettings = draftSettings.copy(showProducts = it) }
+                            ModuleToggleRow("قسم كروت الشبكات", draftSettings.showNetworkCards) { draftSettings = draftSettings.copy(showNetworkCards = it) }
+                            ModuleToggleRow("قسم المرتجعات", draftSettings.showReturns) { draftSettings = draftSettings.copy(showReturns = it) }
+                            ModuleToggleRow("الديون وذمم العملاء", draftSettings.showDebts) { draftSettings = draftSettings.copy(showDebts = it) }
                             ModuleToggleRow("قسم المغسلة", draftSettings.showLaundry) { draftSettings = draftSettings.copy(showLaundry = it) }
                             ModuleToggleRow("الجرد المخزني", draftSettings.showAudit) { draftSettings = draftSettings.copy(showAudit = it) }
                             ModuleToggleRow("المصروفات التشغيلية", draftSettings.showExpenses) { draftSettings = draftSettings.copy(showExpenses = it) }
@@ -363,6 +663,7 @@ fun SettingsScreen(
                             ModuleToggleRow("قسم الموردين", draftSettings.showSuppliers) { draftSettings = draftSettings.copy(showSuppliers = it) }
                             ModuleToggleRow("المالية والخزينة", draftSettings.showFinance) { draftSettings = draftSettings.copy(showFinance = it) }
                             ModuleToggleRow("المحاسبة العامة", draftSettings.showAccounting) { draftSettings = draftSettings.copy(showAccounting = it) }
+                            ModuleToggleRow("الإغلاق اليومي", draftSettings.showDailyClosing) { draftSettings = draftSettings.copy(showDailyClosing = it) }
                             ModuleToggleRow("مركز التقارير", draftSettings.showReports) { draftSettings = draftSettings.copy(showReports = it) }
                             ModuleToggleRow("النسخ الاحتياطي", draftSettings.showBackup) { draftSettings = draftSettings.copy(showBackup = it) }
 
@@ -379,7 +680,7 @@ fun SettingsScreen(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     AbotalalTabCard(tabTitle = "إدارة المحافظ الإلكترونية", tabIcon = Icons.Default.AccountBalanceWallet) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlossyActionButton(
@@ -456,8 +757,8 @@ fun SettingsScreen(
                     }
                 }
 
-                3 -> {
-                    AbotalalTabCard(tabTitle = "تخصيص الإشعارات والعمل بالخلفية", tabIcon = Icons.Default.NotificationsActive) {
+                4 -> {
+                    AbotalalTabCard(tabTitle = "تخصيص الإشعارات والتذكير والعمل بالخلفية", tabIcon = Icons.Default.NotificationsActive) {
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             ModuleToggleRow("تشغيل نظام الإشعارات بالكامل", draftSettings.notificationsEnabled) {
                                 draftSettings = draftSettings.copy(notificationsEnabled = it)
@@ -467,6 +768,22 @@ fun SettingsScreen(
                             }
                             ModuleToggleRow("تنبيهات انخفاض المخزون", draftSettings.lowStockAlertsEnabled) {
                                 draftSettings = draftSettings.copy(lowStockAlertsEnabled = it)
+                            }
+                            ModuleToggleRow("التذكير بأخذ نسخة احتياطية دورية", draftSettings.backupReminderEnabled) {
+                                draftSettings = draftSettings.copy(backupReminderEnabled = it)
+                            }
+                            if (draftSettings.backupReminderEnabled) {
+                                Text("التذكير بالنسخ الاحتياطي كل:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = BrandNavyText)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(3, 7, 14, 30).forEach { days ->
+                                        FilterChip(
+                                            selected = draftSettings.backupReminderDays == days,
+                                            onClick = { draftSettings = draftSettings.copy(backupReminderDays = days) },
+                                            label = { Text("$days يوم", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                             ModuleToggleRow("الفحص التلقائي بالخلفية (WorkManager)", draftSettings.backgroundMonitoringEnabled) {
                                 draftSettings = draftSettings.copy(backgroundMonitoringEnabled = it)
@@ -686,6 +1003,59 @@ fun SettingsScreen(
                 }) { Text("حفظ") }
             },
             dismissButton = { TextButton(onClick = { showWalletDialog = false }) { Text("إلغاء") } }
+        )
+    }
+
+    if (editingPriceProduct != null) {
+        val prod = editingPriceProduct!!
+        val buyP = editPurchasePrice.toDoubleOrNull() ?: 0.0
+        val sellP = editSalePrice.toDoubleOrNull() ?: 0.0
+        val margin = AbotalalRepository.round2(sellP - buyP)
+        AlertDialog(
+            onDismissRequest = { editingPriceProduct = null },
+            containerColor = Color.White,
+            title = { Text("تعديل سعر: ${prod.name}", fontWeight = FontWeight.Bold, color = BrandBlueDark) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AbotalalInputField(
+                        value = editPurchasePrice,
+                        onValueChange = { editPurchasePrice = it },
+                        placeholder = "سعر الشراء",
+                        leadingIcon = Icons.Default.ShoppingCart,
+                        keyboardType = KeyboardType.Decimal
+                    )
+                    AbotalalInputField(
+                        value = editSalePrice,
+                        onValueChange = { editSalePrice = it },
+                        placeholder = "سعر البيع (التجزئة)",
+                        leadingIcon = Icons.Default.Sell,
+                        keyboardType = KeyboardType.Decimal
+                    )
+                    AbotalalInputField(
+                        value = editWholesalePrice,
+                        onValueChange = { editWholesalePrice = it },
+                        placeholder = "سعر الجملة",
+                        leadingIcon = Icons.Default.Groups,
+                        keyboardType = KeyboardType.Decimal
+                    )
+                    Text(
+                        text = "هامش الربح المتوقع: ${AbotalalRepository.formatMoney(margin)} ${settings.currency}",
+                        color = if (margin >= 0) StatusCompletedGreen else BrandRedPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val b = editPurchasePrice.toDoubleOrNull() ?: prod.purchasePrice
+                    val s = editSalePrice.toDoubleOrNull() ?: prod.salePrice
+                    val w = editWholesalePrice.toDoubleOrNull() ?: prod.wholesalePrice
+                    viewModel.updateProductPrices(prod.id, b, s, w)
+                    editingPriceProduct = null
+                }) { Text("حفظ ومزامنة") }
+            },
+            dismissButton = { TextButton(onClick = { editingPriceProduct = null }) { Text("إلغاء") } }
         )
     }
 }

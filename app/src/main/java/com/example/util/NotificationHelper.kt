@@ -16,17 +16,39 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AbotalalDatabase
 import com.example.data.local.ProductEntity
+import com.example.data.prefs.AppSettings
 import com.example.data.prefs.SettingsRepository
 import com.example.data.repository.AbotalalRepository
 import com.example.security.CryptoManager
 import kotlinx.coroutines.flow.first
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object NotificationHelper {
     const val CHANNEL_EXPIRY = "abotalal_expiry_alerts"
     const val CHANNEL_STOCK = "abotalal_stock_alerts"
     const val CHANNEL_GENERAL = "abotalal_general_alerts"
+    const val CHANNEL_BACKUP = "abotalal_backup_alerts"
     private const val WORK_NAME = "abotalal_background_expiry_worker"
+    private const val AUTO_BACKUP_WORK_NAME = "abotalal_auto_backup_worker"
+
+    fun localBackupDir(context: Context): File {
+        val dir = File(context.filesDir, "abotalal_backups")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun listLocalBackups(context: Context): List<File> {
+        return localBackupDir(context)
+            .listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".abotalal") || it.name.endsWith(".json") || it.name.endsWith(".txt")) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -41,8 +63,13 @@ object NotificationHelper {
                     NotificationChannel(
                         CHANNEL_STOCK,
                         "تنبيهات المخزون المنخفض",
-                        NotificationManager.IMPORTANCE_DEFAULT
+                        NotificationManager.IMPORTANCE_HIGH
                     ).apply { description = "تنبيه عند وصول المنتج للحد الأدنى" },
+                    NotificationChannel(
+                        CHANNEL_BACKUP,
+                        "النسخ الاحتياطي التلقائي والتذكير",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply { description = "إشعارات النسخ الاحتياطي التلقائي وتذكير النسخ" },
                     NotificationChannel(
                         CHANNEL_GENERAL,
                         "إشعارات النظام",
@@ -141,7 +168,7 @@ object NotificationHelper {
         if (lowStockAlertsEnabled) {
             val lowStock = products.filter { it.minStock > 0.0 && it.currentQuantity <= it.minStock }
             if (lowStock.isNotEmpty()) {
-                val names = lowStock.take(3).joinToString("، ") { it.name }
+                val names = lowStock.take(3).joinToString("، ") { "${it.name} (${AbotalalRepository.formatQty(it.currentQuantity)})" }
                 postNotification(
                     context = context,
                     channelId = CHANNEL_STOCK,
@@ -150,6 +177,25 @@ object NotificationHelper {
                     body = "الأصناف التي بلغت الحد الأدنى: $names"
                 )
             }
+        }
+    }
+
+    fun checkBackupReminder(context: Context, settings: AppSettings) {
+        if (!settings.notificationsEnabled || !settings.backupReminderEnabled) return
+        val intervalMillis = TimeUnit.DAYS.toMillis(settings.backupReminderDays.coerceAtLeast(1).toLong())
+        val elapsed = System.currentTimeMillis() - settings.lastBackupTimestamp
+        if (settings.lastBackupTimestamp == 0L || elapsed >= intervalMillis) {
+            postNotification(
+                context = context,
+                channelId = CHANNEL_BACKUP,
+                notificationId = 1004,
+                title = "تذكير النسخ الاحتياطي - ABOTALAL SOFT",
+                body = if (settings.lastBackupTimestamp == 0L) {
+                    "لم تقم بأخذ نسخة احتياطية لبياناتك حتى الآن، يُنصح بحفظ نسخة احتياطية الآن."
+                } else {
+                    "مضى أكثر من ${settings.backupReminderDays} أيام على آخر نسخة احتياطية. يُنصح بحفظ نسخة جديدة لحماية بياناتك."
+                }
+            )
         }
     }
 
@@ -168,6 +214,33 @@ object NotificationHelper {
             request
         )
     }
+
+    fun scheduleAutoBackup(context: Context, settings: AppSettings) {
+        val wm = WorkManager.getInstance(context)
+        if (!settings.autoBackupEnabled) {
+            wm.cancelUniqueWork(AUTO_BACKUP_WORK_NAME)
+            return
+        }
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, settings.autoBackupHour.coerceIn(0, 23))
+            set(Calendar.MINUTE, settings.autoBackupMinute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (before(now)) add(Calendar.DAY_OF_YEAR, 1)
+        }
+        val initialDelayMinutes = TimeUnit.MILLISECONDS.toMinutes(target.timeInMillis - now.timeInMillis).coerceAtLeast(1L)
+        val repeatDays = if (settings.autoBackupFrequency == "WEEKLY") 7L else 1L
+
+        val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(repeatDays, TimeUnit.DAYS)
+            .setInitialDelay(initialDelayMinutes, TimeUnit.MINUTES)
+            .build()
+        wm.enqueueUniquePeriodicWork(
+            AUTO_BACKUP_WORK_NAME,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+    }
 }
 
 class ExpiryAlertWorker(
@@ -177,20 +250,69 @@ class ExpiryAlertWorker(
     override suspend fun doWork(): Result {
         return runCatching {
             val settings = SettingsRepository(applicationContext).settingsFlow.first()
-            if (!settings.notificationsEnabled || !settings.backgroundMonitoringEnabled) {
-                return Result.success()
+            if (settings.notificationsEnabled && settings.backgroundMonitoringEnabled) {
+                val passphrase = CryptoManager.getOrCreateDatabasePassphrase(applicationContext)
+                val db = AbotalalDatabase.getInstance(applicationContext, passphrase)
+                val products = db.catalogDao().getProductsSync()
+                NotificationHelper.evaluateAndNotify(
+                    context = applicationContext,
+                    products = products,
+                    notificationsEnabled = settings.notificationsEnabled,
+                    expiryAlertsEnabled = settings.expiryAlertsEnabled,
+                    lowStockAlertsEnabled = settings.lowStockAlertsEnabled,
+                    daysThreshold = settings.expiryAlertDaysBefore
+                )
             }
-            val passphrase = CryptoManager.getOrCreateDatabasePassphrase(applicationContext)
-            val db = AbotalalDatabase.getInstance(applicationContext, passphrase)
-            val products = db.catalogDao().getProductsSync()
-            NotificationHelper.evaluateAndNotify(
-                context = applicationContext,
-                products = products,
-                notificationsEnabled = settings.notificationsEnabled,
-                expiryAlertsEnabled = settings.expiryAlertsEnabled,
-                lowStockAlertsEnabled = settings.lowStockAlertsEnabled,
-                daysThreshold = settings.expiryAlertDaysBefore
-            )
+            NotificationHelper.checkBackupReminder(applicationContext, settings)
+            Result.success()
+        }.getOrElse { Result.retry() }
+    }
+}
+
+class AutoBackupWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        return runCatching {
+            val settingsRepo = SettingsRepository(applicationContext)
+            val settings = settingsRepo.settingsFlow.first()
+            if (!settings.autoBackupEnabled) return Result.success()
+
+            val dbPassphrase = CryptoManager.getOrCreateDatabasePassphrase(applicationContext)
+            val db = AbotalalDatabase.getInstance(applicationContext, dbPassphrase)
+            val repo = AbotalalRepository(db)
+
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            val dir = NotificationHelper.localBackupDir(applicationContext)
+
+            if (settings.autoBackupFormat == "TEXT") {
+                val jsonText = repo.exportTextBackup()
+                val file = File(dir, "auto_backup_${stamp}.json")
+                file.writeText(jsonText, Charsets.UTF_8)
+            } else {
+                val passStr = String(dbPassphrase, Charsets.UTF_8)
+                val enc = repo.exportEncryptedBackup(passStr)
+                val file = File(dir, "auto_backup_${stamp}.abotalal")
+                file.writeBytes(enc)
+            }
+
+            // Retain latest 15 auto-backups
+            NotificationHelper.listLocalBackups(applicationContext)
+                .drop(15)
+                .forEach { runCatching { it.delete() } }
+
+            settingsRepo.updateLastBackupTimestamp(System.currentTimeMillis())
+
+            if (settings.notificationsEnabled) {
+                NotificationHelper.postNotification(
+                    context = applicationContext,
+                    channelId = NotificationHelper.CHANNEL_BACKUP,
+                    notificationId = 1005,
+                    title = "تم النسخ الاحتياطي التلقائي",
+                    body = "تم حفظ نسخة احتياطية محلية شاملة بنجاح (${if (settings.autoBackupFormat == "TEXT") "نصية JSON" else "محاسبية مشفرة"})"
+                )
+            }
             Result.success()
         }.getOrElse { Result.retry() }
     }

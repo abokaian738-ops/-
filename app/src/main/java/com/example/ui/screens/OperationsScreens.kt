@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,7 +40,13 @@ import com.example.data.repository.AbotalalRepository
 import com.example.ui.AbotalalViewModel
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import com.example.util.ExportImportHelper
 import com.example.util.PrintHelper
+import com.example.util.ShareHelper
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /**
  * المستودعات (Warehouses & Stock Control Screen)
@@ -655,23 +664,288 @@ fun AccountingScreen(
     }
 }
 
+private data class ReportTableData(
+    val title: String,
+    val subtitle: String,
+    val headers: List<String>,
+    val rows: List<List<String>>,
+    val totalsRow: List<String>?,
+    val summaryHtml: String
+)
+
 /**
- * مركز التقارير (Reports Center with live Compose Canvas Bar Chart & Print PDF)
+ * مركز التقارير المتقدم (Advanced Reports Center: Date Range, Product Filter, Scrollable Table, PDF/Excel/TXT/Local Save)
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReportsScreen(
     viewModel: AbotalalViewModel,
     onNavigate: (String) -> Unit
 ) {
-    val metrics by viewModel.dashboardMetrics.collectAsState()
-    val products by viewModel.products.collectAsState()
+    val sales by viewModel.sales.collectAsState()
+    val allSaleItems by viewModel.allSaleItems.collectAsState()
+    val purchases by viewModel.purchases.collectAsState()
+    val laundryInvoices by viewModel.laundryInvoices.collectAsState()
+    val networkCardSales by viewModel.networkCardSales.collectAsState()
+    val returnInvoices by viewModel.returnInvoices.collectAsState()
     val vouchers by viewModel.vouchers.collectAsState()
+    val products by viewModel.products.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
+    val debts by viewModel.customerDebts.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val context = LocalContext.current
 
+    val todayStr = remember { AbotalalRepository.todayFormatted() }
+    var fromDate by remember { mutableStateOf("") }
+    var toDate by remember { mutableStateOf(todayStr) }
+    var showFromDatePicker by remember { mutableStateOf(false) }
+    var showToDatePicker by remember { mutableStateOf(false) }
+
+    // 0: المالي الشامل, 1: مبيعات المنتجات, 2: الديون والعملاء, 3: المغسلة, 4: كروت الشبكات, 5: المرتجعات والمصروفات
+    var selectedReportType by remember { mutableIntStateOf(0) }
+    var selectedProductId by remember { mutableLongStateOf(-1L) }
+
+    fun inDateRange(dateStr: String): Boolean {
+        if (dateStr.isBlank()) return true
+        val afterFrom = fromDate.isBlank() || dateStr >= fromDate
+        val beforeTo = toDate.isBlank() || dateStr <= toDate
+        return afterFrom && beforeTo
+    }
+
+    val filteredSales = remember(sales, fromDate, toDate) {
+        sales.filter { it.status == "COMPLETED" && inDateRange(it.invoiceDate) }
+    }
+    val filteredPurchases = remember(purchases, fromDate, toDate) {
+        purchases.filter { it.status == "COMPLETED" && inDateRange(it.invoiceDate) }
+    }
+    val filteredLaundry = remember(laundryInvoices, fromDate, toDate) {
+        laundryInvoices.filter { inDateRange(it.invoiceDate) }
+    }
+    val filteredCardSales = remember(networkCardSales, fromDate, toDate) {
+        networkCardSales.filter { inDateRange(it.saleDate) }
+    }
+    val filteredReturns = remember(returnInvoices, fromDate, toDate) {
+        returnInvoices.filter { inDateRange(it.returnDate) }
+    }
+    val filteredVouchers = remember(vouchers, fromDate, toDate) {
+        vouchers.filter { inDateRange(it.voucherDate) }
+    }
+
+    val salesTotal = remember(filteredSales) { filteredSales.sumOf { it.totalAmount } }
+    val purchasesTotal = remember(filteredPurchases) { filteredPurchases.sumOf { it.totalAmount } }
+    val laundryTotal = remember(filteredLaundry) { filteredLaundry.sumOf { it.totalAmount } }
+    val cardsTotal = remember(filteredCardSales) { filteredCardSales.sumOf { it.salePrice } }
+    val cardsProfit = remember(filteredCardSales) { filteredCardSales.sumOf { it.salePrice - it.purchasePrice } }
+    val saleReturnsTotal = remember(filteredReturns) { filteredReturns.filter { it.returnType == "SALE_RETURN" }.sumOf { it.totalAmount } }
+    val purchaseReturnsTotal = remember(filteredReturns) { filteredReturns.filter { it.returnType == "PURCHASE_RETURN" }.sumOf { it.totalAmount } }
+    val expensesTotal = remember(filteredVouchers) { filteredVouchers.filter { it.type == "EXPENSE" || it.type == "PAYMENT" }.sumOf { it.amount } }
     val stockValue = remember(products) { products.sumOf { it.currentQuantity * it.purchasePrice } }
-    val expensesTotal = remember(vouchers) { vouchers.filter { it.type != "RECEIPT" }.sumOf { it.amount } }
-    val netProfit = AbotalalRepository.round2(metrics.totalSales - metrics.totalPurchases - expensesTotal)
+    val cashBalance = remember(accounts) { accounts.firstOrNull { it.code == "1001" }?.balance ?: 0.0 }
+    val netEstimate = AbotalalRepository.round2((salesTotal + laundryTotal + cardsTotal - saleReturnsTotal) - (purchasesTotal - purchaseReturnsTotal) - expensesTotal)
+
+    val periodLabel = remember(fromDate, toDate) {
+        when {
+            fromDate.isBlank() && toDate.isBlank() -> "جميع الفترات"
+            fromDate.isBlank() -> "حتى $toDate"
+            toDate.isBlank() -> "من $fromDate"
+            else -> "من $fromDate إلى $toDate"
+        }
+    }
+
+    val reportData = remember(
+        selectedReportType, selectedProductId, filteredSales, allSaleItems, filteredPurchases,
+        filteredLaundry, filteredCardSales, filteredReturns, filteredVouchers, debts, products, settings, periodLabel
+    ) {
+        val cur = settings.currency
+        when (selectedReportType) {
+            1 -> {
+                val saleMap = filteredSales.associateBy { it.id }
+                val matchingItems = allSaleItems.filter { item ->
+                    val inv = saleMap[item.saleInvoiceId] ?: return@filter false
+                    selectedProductId <= 0L || item.productId == selectedProductId ||
+                        products.firstOrNull { it.id == selectedProductId }?.name == item.productName
+                }
+                val rows = matchingItems.map { item ->
+                    val inv = saleMap[item.saleInvoiceId]!!
+                    listOf(
+                        inv.invoiceNumber,
+                        inv.invoiceDate,
+                        inv.customerName,
+                        item.productName,
+                        AbotalalRepository.formatQty(item.quantity),
+                        AbotalalRepository.formatMoney(item.unitPrice),
+                        AbotalalRepository.formatMoney(item.lineTotal)
+                    )
+                }
+                val sumQty = matchingItems.sumOf { it.quantity }
+                val sumAmt = matchingItems.sumOf { it.lineTotal }
+                val prodTitle = if (selectedProductId > 0L) {
+                    "تقرير مبيعات: ${products.firstOrNull { it.id == selectedProductId }?.name ?: "منتج محدد"}"
+                } else {
+                    "تقرير مبيعات المنتجات التفصيلي"
+                }
+                ReportTableData(
+                    title = prodTitle,
+                    subtitle = "الفترة: $periodLabel",
+                    headers = listOf("الفاتورة", "التاريخ", "العميل", "المنتج", "الكمية", "السعر", "الإجمالي"),
+                    rows = rows,
+                    totalsRow = listOf("الإجمالي", "${rows.size} حركة", "-", "-", AbotalalRepository.formatQty(sumQty), "-", "${AbotalalRepository.formatMoney(sumAmt)} $cur"),
+                    summaryHtml = "<div class='grand'>إجمالي المبيعات للفترة: ${AbotalalRepository.formatMoney(sumAmt)} $cur (الكمية: ${AbotalalRepository.formatQty(sumQty)})</div>"
+                )
+            }
+            2 -> {
+                val rows = debts.map { d ->
+                    listOf(
+                        d.customerName,
+                        d.phone.ifBlank { "-" },
+                        d.roomNumber.ifBlank { "-" },
+                        AbotalalRepository.formatMoney(d.totalDebit),
+                        AbotalalRepository.formatMoney(d.totalPaid),
+                        AbotalalRepository.formatMoney(d.remainingDebt)
+                    )
+                }
+                val totDebit = debts.sumOf { it.totalDebit }
+                val totPaid = debts.sumOf { it.totalPaid }
+                val totRem = debts.sumOf { it.remainingDebt }
+                ReportTableData(
+                    title = "كشف حسابات وديون العملاء",
+                    subtitle = "إجمالي العملاء المدينين: ${debts.size}",
+                    headers = listOf("العميل", "الهاتف", "الغرفة", "إجمالي الآجل", "المسدد/المرتجع", "الدين المتبقي"),
+                    rows = rows,
+                    totalsRow = listOf("الإجمالي", "${debts.size}", "-", AbotalalRepository.formatMoney(totDebit), AbotalalRepository.formatMoney(totPaid), "${AbotalalRepository.formatMoney(totRem)} $cur"),
+                    summaryHtml = "<div class='grand'>إجمالي الديون المستحقة: ${AbotalalRepository.formatMoney(totRem)} $cur</div>"
+                )
+            }
+            3 -> {
+                val rows = filteredLaundry.map { l ->
+                    val statusAr = when (l.status) {
+                        "DELIVERED" -> "تم التسليم"
+                        "READY" -> "جاهز"
+                        else -> "قيد الغسيل"
+                    }
+                    listOf(
+                        l.invoiceNumber,
+                        l.invoiceDate,
+                        l.customerName,
+                        l.roomNumber.ifBlank { "-" },
+                        statusAr,
+                        ShareHelper.paymentLabel(l.paymentMethod, l.walletName, l.walletNoticeNumber),
+                        AbotalalRepository.formatMoney(l.totalAmount)
+                    )
+                }
+                ReportTableData(
+                    title = "تقرير قسم المغسلة",
+                    subtitle = "الفترة: $periodLabel",
+                    headers = listOf("الفاتورة", "التاريخ", "العميل", "الغرفة", "الحالة", "الدفع", "الإجمالي"),
+                    rows = rows,
+                    totalsRow = listOf("الإجمالي", "${rows.size} فاتورة", "-", "-", "-", "-", "${AbotalalRepository.formatMoney(laundryTotal)} $cur"),
+                    summaryHtml = "<div class='grand'>إجمالي إيرادات المغسلة: ${AbotalalRepository.formatMoney(laundryTotal)} $cur</div>"
+                )
+            }
+            4 -> {
+                val rows = filteredCardSales.map { s ->
+                    listOf(
+                        s.saleDate,
+                        s.categoryName,
+                        s.cardNumber,
+                        s.customerName,
+                        ShareHelper.paymentLabel(s.paymentMethod, s.walletName, s.walletNoticeNumber),
+                        AbotalalRepository.formatMoney(s.salePrice),
+                        AbotalalRepository.formatMoney(s.salePrice - s.purchasePrice)
+                    )
+                }
+                ReportTableData(
+                    title = "تقرير مبيعات كروت الشبكات",
+                    subtitle = "الفترة: $periodLabel",
+                    headers = listOf("التاريخ", "الفئة", "رقم الكرت", "العميل", "الدفع", "سعر البيع", "الربح"),
+                    rows = rows,
+                    totalsRow = listOf("الإجمالي", "${rows.size} كرت", "-", "-", "-", AbotalalRepository.formatMoney(cardsTotal), "${AbotalalRepository.formatMoney(cardsProfit)} $cur"),
+                    summaryHtml = "<div>إجمالي مبيعات الكروت: <b>${AbotalalRepository.formatMoney(cardsTotal)} $cur</b></div><div class='grand'>صافي ربح الكروت: ${AbotalalRepository.formatMoney(cardsProfit)} $cur</div>"
+                )
+            }
+            5 -> {
+                val rows = mutableListOf<List<String>>()
+                filteredReturns.forEach { r ->
+                    rows.add(
+                        listOf(
+                            r.returnDate,
+                            r.returnNumber,
+                            if (r.returnType == "SALE_RETURN") "مرتجع مبيعات" else "مرتجع مشتريات",
+                            r.partyName,
+                            r.notes.ifBlank { "-" },
+                            AbotalalRepository.formatMoney(r.totalAmount)
+                        )
+                    )
+                }
+                filteredVouchers.filter { it.type == "EXPENSE" || it.type == "PAYMENT" }.forEach { v ->
+                    rows.add(
+                        listOf(
+                            v.voucherDate,
+                            v.voucherNumber,
+                            if (v.type == "EXPENSE") "مصروف تشغيلي" else "سند صرف",
+                            v.partyName.ifBlank { v.category.ifBlank { "عام" } },
+                            v.notes.ifBlank { v.category },
+                            AbotalalRepository.formatMoney(v.amount)
+                        )
+                    )
+                }
+                ReportTableData(
+                    title = "تقرير المرتجعات والمصروفات",
+                    subtitle = "الفترة: $periodLabel",
+                    headers = listOf("التاريخ", "المرجع", "النوع", "الجهة/البند", "البيان", "المبلغ"),
+                    rows = rows,
+                    totalsRow = listOf("الإجمالي", "${rows.size} حركة", "مرتجع بيع: ${AbotalalRepository.formatMoney(saleReturnsTotal)}", "مرتجع شراء: ${AbotalalRepository.formatMoney(purchaseReturnsTotal)}", "مصروفات:", "${AbotalalRepository.formatMoney(expensesTotal)} $cur"),
+                    summaryHtml = "<div>مرتجعات المبيعات: <b>${AbotalalRepository.formatMoney(saleReturnsTotal)} $cur</b> | مرتجعات المشتريات: <b>${AbotalalRepository.formatMoney(purchaseReturnsTotal)} $cur</b></div><div class='grand'>إجمالي المصروفات والمدفوعات: ${AbotalalRepository.formatMoney(expensesTotal)} $cur</div>"
+                )
+            }
+            else -> {
+                val rows = listOf(
+                    listOf("مبيعات المنتجات الرئيسية", "${filteredSales.size} فاتورة", AbotalalRepository.formatMoney(salesTotal)),
+                    listOf("إيرادات قسم المغسلة", "${filteredLaundry.size} فاتورة", AbotalalRepository.formatMoney(laundryTotal)),
+                    listOf("مبيعات كروت الشبكات", "${filteredCardSales.size} كرت (ربح ${AbotalalRepository.formatMoney(cardsProfit)})", AbotalalRepository.formatMoney(cardsTotal)),
+                    listOf("مرتجعات المبيعات (-)", "${filteredReturns.count { it.returnType == "SALE_RETURN" }} مرتجع", "-${AbotalalRepository.formatMoney(saleReturnsTotal)}"),
+                    listOf("مشتريات المخزون المكتملة", "${filteredPurchases.size} فاتورة", AbotalalRepository.formatMoney(purchasesTotal)),
+                    listOf("مرتجعات المشتريات (+)", "${filteredReturns.count { it.returnType == "PURCHASE_RETURN" }} مرتجع", AbotalalRepository.formatMoney(purchaseReturnsTotal)),
+                    listOf("المصروفات وسندات الصرف (-)", "${filteredVouchers.count { it.type != "RECEIPT" }} سند", AbotalalRepository.formatMoney(expensesTotal)),
+                    listOf("قيمة المخزون الحالي بالتكلفة", "${products.size} صنف", AbotalalRepository.formatMoney(stockValue)),
+                    listOf("الرصيد النقدي بالصندوق", "حساب 1001", AbotalalRepository.formatMoney(cashBalance))
+                )
+                ReportTableData(
+                    title = "التقرير المالي الشامل",
+                    subtitle = "الفترة: $periodLabel",
+                    headers = listOf("البند المالي / القسم", "التفاصيل", "القيمة ($cur)"),
+                    rows = rows,
+                    totalsRow = listOf("صافي التدفق التقديري للفترة", periodLabel, "${AbotalalRepository.formatMoney(netEstimate)} $cur"),
+                    summaryHtml = "<div class='grand'>صافي التدفق التقديري: ${AbotalalRepository.formatMoney(netEstimate)} $cur</div>"
+                )
+            }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            val csv = ExportImportHelper.reportTableToCsv(reportData.title, reportData.headers, reportData.rows, reportData.totalsRow)
+            ExportImportHelper.writeUriText(context, uri, csv)
+                .onSuccess { viewModel.showMessage("تم تصدير التقرير بصيغة إكسل CSV بنجاح") }
+                .onFailure { viewModel.showMessage("تعذر تصدير ملف إكسل") }
+        }
+    }
+
+    val exportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val txt = ExportImportHelper.reportTableToFormattedText(
+                settings.companyName, reportData.title, reportData.subtitle,
+                reportData.headers, reportData.rows, reportData.totalsRow
+            )
+            ExportImportHelper.writeUriText(context, uri, txt)
+                .onSuccess { viewModel.showMessage("تم تصدير التقرير بصيغة نصية مرتبة بنجاح") }
+                .onFailure { viewModel.showMessage("تعذر تصدير الملف النصي") }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -679,8 +953,8 @@ fun ReportsScreen(
             .background(ScreenBackgroundBrush)
     ) {
         AbotalalSubScreenHeader(
-            title = "مركز التقارير",
-            subtitle = "تحليل الأرباح والخسائر وحركة النشاط",
+            title = "مركز التقارير المتقدم",
+            subtitle = "تقارير تفصيلية حسب التاريخ والأقسام والتصدير",
             icon = Icons.AutoMirrored.Filled.TrendingUp,
             onLogoClick = { onNavigate("dashboard") }
         )
@@ -692,11 +966,108 @@ fun ReportsScreen(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Financial Chart Card
-            AbotalalTabCard(tabTitle = "المقارنة المالية المباشرة", tabIcon = Icons.Default.BarChart) {
+            // Date Range & Report Filter Card
+            AbotalalTabCard(tabTitle = "فلترة التقرير والتاريخ", tabIcon = Icons.Default.FilterList) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AbotalalInputField(
+                            value = fromDate,
+                            onValueChange = { fromDate = it },
+                            placeholder = "من تاريخ (اختياري)",
+                            leadingIcon = Icons.Default.DateRange,
+                            readOnly = true,
+                            onClick = { showFromDatePicker = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AbotalalInputField(
+                            value = toDate,
+                            onValueChange = { toDate = it },
+                            placeholder = "إلى تاريخ",
+                            leadingIcon = Icons.Default.Event,
+                            readOnly = true,
+                            onClick = { showToDatePicker = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = fromDate == todayStr && toDate == todayStr,
+                            onClick = { fromDate = todayStr; toDate = todayStr },
+                            label = { Text("اليوم", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -7) }
+                                fromDate = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(cal.time)
+                                toDate = todayStr
+                            },
+                            label = { Text("آخر 7 أيام", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                val cal = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1) }
+                                fromDate = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(cal.time)
+                                toDate = todayStr
+                            },
+                            label = { Text("هذا الشهر", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        )
+                        FilterChip(
+                            selected = fromDate.isBlank() && toDate.isBlank(),
+                            onClick = { fromDate = ""; toDate = "" },
+                            label = { Text("كل الفترات", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        )
+                    }
+
+                    val reportTypes = listOf(
+                        0 to "المالي الشامل",
+                        1 to "مبيعات المنتجات",
+                        2 to "ديون العملاء",
+                        3 to "المغسلة",
+                        4 to "كروت الشبكات",
+                        5 to "المرتجعات والمصروفات"
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        reportTypes.forEach { (id, label) ->
+                            GlossyActionButton(
+                                text = label,
+                                icon = Icons.Default.Assessment,
+                                isRed = selectedReportType == id,
+                                onClick = { selectedReportType = id },
+                                verticalLayout = false,
+                                compactHorizontal = true
+                            )
+                        }
+                    }
+
+                    if (selectedReportType == 1 && products.isNotEmpty()) {
+                        val prodNames = listOf("جميع المنتجات") + products.map { it.name }
+                        val selName = products.firstOrNull { it.id == selectedProductId }?.name ?: "جميع المنتجات"
+                        AbotalalDropdownSelector(
+                            selectedLabel = selName,
+                            placeholder = "فلترة حسب منتج محدد",
+                            options = prodNames,
+                            onSelect = { idx, _ ->
+                                selectedProductId = if (idx == 0) -1L else products[idx - 1].id
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Visual Canvas Bar Chart Card for Selected Period
+            AbotalalTabCard(tabTitle = "المقارنة المالية ($periodLabel)", tabIcon = Icons.Default.BarChart) {
                 val values = listOf(
-                    Triple("المبيعات", metrics.totalSales, BrandBluePrimary),
-                    Triple("المشتريات", metrics.totalPurchases, BrandRedPrimary),
+                    Triple("المبيعات", salesTotal + laundryTotal + cardsTotal, BrandBluePrimary),
+                    Triple("المشتريات", purchasesTotal, BrandRedPrimary),
                     Triple("المخزون", stockValue, StatusCompletedGreen),
                     Triple("المصروفات", expensesTotal, StatusPendingOrange)
                 )
@@ -705,13 +1076,13 @@ fun ReportsScreen(
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(145.dp)
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .height(125.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     val slotW = size.width / values.size
                     val barW = slotW * 0.45f
                     values.forEachIndexed { idx, (_, v, color) ->
-                        val ratio = (v / maxVal).toFloat().coerceIn(0.05f, 1f)
+                        val ratio = (v / maxVal).toFloat().coerceIn(0.06f, 1f)
                         val barH = size.height * ratio
                         val x = idx * slotW + (slotW - barW) / 2f
                         drawRoundRect(
@@ -732,54 +1103,195 @@ fun ReportsScreen(
                 }
             }
 
-            // Profit & Loss Statement Card
-            AbotalalTabCard(tabTitle = "ملخص الأرباح والخسائر", tabIcon = Icons.Default.Assessment) {
+            // Formatted Report Table Card
+            AbotalalTabCard(tabTitle = reportData.title, tabIcon = Icons.Default.TableChart) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SummaryRowLine("إجمالي المبيعات المكتملة", "${AbotalalRepository.formatMoney(metrics.totalSales)} ${settings.currency}")
-                    SummaryRowLine("إجمالي المشتريات المكتملة", "${AbotalalRepository.formatMoney(metrics.totalPurchases)} ${settings.currency}")
-                    SummaryRowLine("المصروفات والسندات الصادرة", "${AbotalalRepository.formatMoney(expensesTotal)} ${settings.currency}")
-                    SummaryRowLine("قيمة المخزون الحالي", "${AbotalalRepository.formatMoney(stockValue)} ${settings.currency}")
-                    SummaryRowLine("الرصيد النقدي المتاح", "${AbotalalRepository.formatMoney(metrics.currentBalance)} ${settings.currency}")
-                    Row(
+                    Text(reportData.subtitle, fontSize = 11.5.sp, color = BrandMutedText, fontWeight = FontWeight.SemiBold)
+
+                    val hScroll = rememberScrollState()
+                    val colWidth = if (reportData.headers.size <= 3) 115.dp else 96.dp
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(hScroll)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (netProfit >= 0) BlueHorizontalBrush else RedGradientBrush)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .border(1.dp, BrandBlueBorder, RoundedCornerShape(10.dp))
                     ) {
-                        Text("صافي التدفق التقديري", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        Text("${AbotalalRepository.formatMoney(netProfit)} ${settings.currency}", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        // Table Header
+                        Row(
+                            modifier = Modifier.background(BlueHorizontalBrush).padding(vertical = 8.dp, horizontal = 6.dp)
+                        ) {
+                            reportData.headers.forEach { head ->
+                                Text(
+                                    text = head,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.width(colWidth).padding(horizontal = 3.dp)
+                                )
+                            }
+                        }
+
+                        if (reportData.rows.isEmpty()) {
+                            Box(
+                                modifier = Modifier.width(colWidth * reportData.headers.size).padding(18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("لا توجد بيانات مطابقة للفترة أو الفلتر المحدد", color = BrandMutedText, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            reportData.rows.take(150).forEachIndexed { idx, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .background(if (idx % 2 == 0) Color.White else BrandSurfaceSoft)
+                                        .padding(vertical = 7.dp, horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    row.forEach { cell ->
+                                        Text(
+                                            text = cell,
+                                            color = BrandNavyText,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(colWidth).padding(horizontal = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Totals Footer Row
+                        reportData.totalsRow?.let { tot ->
+                            Row(
+                                modifier = Modifier.background(BrandBlueCardTint).padding(vertical = 8.dp, horizontal = 6.dp)
+                            ) {
+                                tot.forEach { cell ->
+                                    Text(
+                                        text = cell,
+                                        color = BrandBlueDark,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.5.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.width(colWidth).padding(horizontal = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Action Buttons Row (Print PDF / Export Excel CSV / Export TXT / Local Save)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GlossyActionButton(
+                            text = "طباعة PDF",
+                            icon = Icons.Default.Print,
+                            isRed = true,
+                            onClick = {
+                                PrintHelper.printCustomReportTable(
+                                    context = context,
+                                    settings = settings,
+                                    title = reportData.title,
+                                    subtitle = reportData.subtitle,
+                                    headers = reportData.headers,
+                                    rows = reportData.rows,
+                                    summaryHtml = reportData.summaryHtml
+                                )
+                            },
+                            verticalLayout = false,
+                            compactHorizontal = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlossyActionButton(
+                            text = "إكسل CSV",
+                            icon = Icons.Default.TableView,
+                            onClick = {
+                                exportCsvLauncher.launch("Report_${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())}.csv")
+                            },
+                            verticalLayout = false,
+                            compactHorizontal = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GlossyActionButton(
+                            text = "تصدير نصي",
+                            icon = Icons.Default.Description,
+                            onClick = {
+                                exportTxtLauncher.launch("Report_${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())}.txt")
+                            },
+                            verticalLayout = false,
+                            compactHorizontal = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlossyActionButton(
+                            text = "حفظ محلي",
+                            icon = Icons.Default.SaveAlt,
+                            onClick = {
+                                val txt = ExportImportHelper.reportTableToFormattedText(
+                                    settings.companyName, reportData.title, reportData.subtitle,
+                                    reportData.headers, reportData.rows, reportData.totalsRow
+                                )
+                                val saved = ExportImportHelper.saveReportLocally(
+                                    context,
+                                    "report_${System.currentTimeMillis() % 100000}.txt",
+                                    txt
+                                )
+                                viewModel.showMessage("تم حفظ التقرير محلياً: ${saved.name}")
+                            },
+                            verticalLayout = false,
+                            compactHorizontal = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlossyActionButton(
-                    text = "طباعة التقرير المالي",
-                    icon = Icons.Default.Print,
-                    isRed = true,
-                    onClick = {
-                        PrintHelper.printFinancialSummary(
-                            context, settings, metrics.totalSales, metrics.totalPurchases,
-                            expensesTotal, metrics.currentBalance, stockValue
-                        )
-                    },
-                    verticalLayout = false,
-                    modifier = Modifier.weight(1f)
-                )
-                GlossyActionButton(
-                    text = "تقرير المخزون",
-                    icon = Icons.Default.Inventory2,
-                    onClick = { PrintHelper.printProductsList(context, settings, products) },
-                    verticalLayout = false,
-                    modifier = Modifier.weight(1f)
-                )
             }
         }
 
         AbotalalBottomNavBar(activeRoute = "reports", onNavigate = onNavigate)
+    }
+
+    if (showFromDatePicker) {
+        val dateState = rememberDatePickerState(initialSelectedDateMillis = System.currentTimeMillis())
+        DatePickerDialog(
+            onDismissRequest = { showFromDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    dateState.selectedDateMillis?.let { millis ->
+                        fromDate = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(millis))
+                    }
+                    showFromDatePicker = false
+                }) { Text("اختيار") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    fromDate = ""
+                    showFromDatePicker = false
+                }) { Text("مسح") }
+            }
+        ) { DatePicker(state = dateState) }
+    }
+    if (showToDatePicker) {
+        val dateState = rememberDatePickerState(initialSelectedDateMillis = System.currentTimeMillis())
+        DatePickerDialog(
+            onDismissRequest = { showToDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    dateState.selectedDateMillis?.let { millis ->
+                        toDate = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(millis))
+                    }
+                    showToDatePicker = false
+                }) { Text("اختيار") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    toDate = ""
+                    showToDatePicker = false
+                }) { Text("مسح") }
+            }
+        ) { DatePicker(state = dateState) }
     }
 }
 

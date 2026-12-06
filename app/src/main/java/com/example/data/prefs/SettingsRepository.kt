@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.security.CryptoManager
@@ -32,6 +33,19 @@ data class AppSettings(
     val expiryAlertDaysBefore: Int = 30,
     val backgroundMonitoringEnabled: Boolean = true,
     val permissionsPromptedOnce: Boolean = false,
+    // Auto Backup & Reminders
+    val autoBackupEnabled: Boolean = false,
+    val autoBackupFrequency: String = "DAILY", // DAILY, WEEKLY
+    val autoBackupHour: Int = 23,
+    val autoBackupMinute: Int = 0,
+    val autoBackupFormat: String = "ENCRYPTED", // ENCRYPTED, TEXT
+    val backupReminderEnabled: Boolean = true,
+    val backupReminderDays: Int = 7,
+    val lastBackupTimestamp: Long = 0L,
+    // Daily Closing
+    val dailyClosingEnabled: Boolean = true,
+    val dailyClosingResetCounters: Boolean = true,
+    val lastDailyClosingTimestamp: Long = 0L,
     // Module visibility controls
     val showSales: Boolean = true,
     val showPurchases: Boolean = true,
@@ -45,7 +59,11 @@ data class AppSettings(
     val showFinance: Boolean = true,
     val showAccounting: Boolean = true,
     val showReports: Boolean = true,
-    val showBackup: Boolean = true
+    val showBackup: Boolean = true,
+    val showNetworkCards: Boolean = true,
+    val showReturns: Boolean = true,
+    val showDebts: Boolean = true,
+    val showDailyClosing: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -67,6 +85,17 @@ class SettingsRepository(private val context: Context) {
         val EXPIRY_DAYS_BEFORE = intPreferencesKey("expiry_days_before")
         val BG_MONITORING = booleanPreferencesKey("bg_monitoring")
         val PERMISSIONS_PROMPTED = booleanPreferencesKey("permissions_prompted")
+        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
+        val AUTO_BACKUP_FREQUENCY = stringPreferencesKey("auto_backup_frequency")
+        val AUTO_BACKUP_HOUR = intPreferencesKey("auto_backup_hour")
+        val AUTO_BACKUP_MINUTE = intPreferencesKey("auto_backup_minute")
+        val AUTO_BACKUP_FORMAT = stringPreferencesKey("auto_backup_format")
+        val BACKUP_REMINDER_ENABLED = booleanPreferencesKey("backup_reminder_enabled")
+        val BACKUP_REMINDER_DAYS = intPreferencesKey("backup_reminder_days")
+        val LAST_BACKUP_TS = longPreferencesKey("last_backup_ts")
+        val DAILY_CLOSING_ENABLED = booleanPreferencesKey("daily_closing_enabled")
+        val DAILY_CLOSING_RESET = booleanPreferencesKey("daily_closing_reset")
+        val LAST_DAILY_CLOSING_TS = longPreferencesKey("last_daily_closing_ts")
         val SHOW_SALES = booleanPreferencesKey("show_sales")
         val SHOW_PURCHASES = booleanPreferencesKey("show_purchases")
         val SHOW_PRODUCTS = booleanPreferencesKey("show_products")
@@ -80,6 +109,10 @@ class SettingsRepository(private val context: Context) {
         val SHOW_ACCOUNTING = booleanPreferencesKey("show_accounting")
         val SHOW_REPORTS = booleanPreferencesKey("show_reports")
         val SHOW_BACKUP = booleanPreferencesKey("show_backup")
+        val SHOW_NETWORK_CARDS = booleanPreferencesKey("show_network_cards")
+        val SHOW_RETURNS = booleanPreferencesKey("show_returns")
+        val SHOW_DEBTS = booleanPreferencesKey("show_debts")
+        val SHOW_DAILY_CLOSING = booleanPreferencesKey("show_daily_closing")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -101,6 +134,17 @@ class SettingsRepository(private val context: Context) {
             expiryAlertDaysBefore = prefs[Keys.EXPIRY_DAYS_BEFORE] ?: 30,
             backgroundMonitoringEnabled = prefs[Keys.BG_MONITORING] ?: true,
             permissionsPromptedOnce = prefs[Keys.PERMISSIONS_PROMPTED] ?: false,
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: false,
+            autoBackupFrequency = prefs[Keys.AUTO_BACKUP_FREQUENCY] ?: "DAILY",
+            autoBackupHour = prefs[Keys.AUTO_BACKUP_HOUR] ?: 23,
+            autoBackupMinute = prefs[Keys.AUTO_BACKUP_MINUTE] ?: 0,
+            autoBackupFormat = prefs[Keys.AUTO_BACKUP_FORMAT] ?: "ENCRYPTED",
+            backupReminderEnabled = prefs[Keys.BACKUP_REMINDER_ENABLED] ?: true,
+            backupReminderDays = prefs[Keys.BACKUP_REMINDER_DAYS] ?: 7,
+            lastBackupTimestamp = prefs[Keys.LAST_BACKUP_TS] ?: 0L,
+            dailyClosingEnabled = prefs[Keys.DAILY_CLOSING_ENABLED] ?: true,
+            dailyClosingResetCounters = prefs[Keys.DAILY_CLOSING_RESET] ?: true,
+            lastDailyClosingTimestamp = prefs[Keys.LAST_DAILY_CLOSING_TS] ?: 0L,
             showSales = prefs[Keys.SHOW_SALES] ?: true,
             showPurchases = prefs[Keys.SHOW_PURCHASES] ?: true,
             showProducts = prefs[Keys.SHOW_PRODUCTS] ?: true,
@@ -113,7 +157,11 @@ class SettingsRepository(private val context: Context) {
             showFinance = prefs[Keys.SHOW_FINANCE] ?: true,
             showAccounting = prefs[Keys.SHOW_ACCOUNTING] ?: true,
             showReports = prefs[Keys.SHOW_REPORTS] ?: true,
-            showBackup = prefs[Keys.SHOW_BACKUP] ?: true
+            showBackup = prefs[Keys.SHOW_BACKUP] ?: true,
+            showNetworkCards = prefs[Keys.SHOW_NETWORK_CARDS] ?: true,
+            showReturns = prefs[Keys.SHOW_RETURNS] ?: true,
+            showDebts = prefs[Keys.SHOW_DEBTS] ?: true,
+            showDailyClosing = prefs[Keys.SHOW_DAILY_CLOSING] ?: true
         )
     }
 
@@ -134,6 +182,17 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.EXPIRY_DAYS_BEFORE] = settings.expiryAlertDaysBefore
             prefs[Keys.BG_MONITORING] = settings.backgroundMonitoringEnabled
             prefs[Keys.PERMISSIONS_PROMPTED] = settings.permissionsPromptedOnce
+            prefs[Keys.AUTO_BACKUP_ENABLED] = settings.autoBackupEnabled
+            prefs[Keys.AUTO_BACKUP_FREQUENCY] = settings.autoBackupFrequency
+            prefs[Keys.AUTO_BACKUP_HOUR] = settings.autoBackupHour
+            prefs[Keys.AUTO_BACKUP_MINUTE] = settings.autoBackupMinute
+            prefs[Keys.AUTO_BACKUP_FORMAT] = settings.autoBackupFormat
+            prefs[Keys.BACKUP_REMINDER_ENABLED] = settings.backupReminderEnabled
+            prefs[Keys.BACKUP_REMINDER_DAYS] = settings.backupReminderDays
+            prefs[Keys.LAST_BACKUP_TS] = settings.lastBackupTimestamp
+            prefs[Keys.DAILY_CLOSING_ENABLED] = settings.dailyClosingEnabled
+            prefs[Keys.DAILY_CLOSING_RESET] = settings.dailyClosingResetCounters
+            prefs[Keys.LAST_DAILY_CLOSING_TS] = settings.lastDailyClosingTimestamp
             prefs[Keys.SHOW_SALES] = settings.showSales
             prefs[Keys.SHOW_PURCHASES] = settings.showPurchases
             prefs[Keys.SHOW_PRODUCTS] = settings.showProducts
@@ -147,6 +206,22 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SHOW_ACCOUNTING] = settings.showAccounting
             prefs[Keys.SHOW_REPORTS] = settings.showReports
             prefs[Keys.SHOW_BACKUP] = settings.showBackup
+            prefs[Keys.SHOW_NETWORK_CARDS] = settings.showNetworkCards
+            prefs[Keys.SHOW_RETURNS] = settings.showReturns
+            prefs[Keys.SHOW_DEBTS] = settings.showDebts
+            prefs[Keys.SHOW_DAILY_CLOSING] = settings.showDailyClosing
+        }
+    }
+
+    suspend fun updateLastBackupTimestamp(timestamp: Long = System.currentTimeMillis()) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_BACKUP_TS] = timestamp
+        }
+    }
+
+    suspend fun updateLastDailyClosingTimestamp(timestamp: Long = System.currentTimeMillis()) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_DAILY_CLOSING_TS] = timestamp
         }
     }
 

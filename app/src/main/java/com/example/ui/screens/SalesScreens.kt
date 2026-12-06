@@ -470,6 +470,8 @@ fun NewSaleInvoiceScreen(
     var showManualItemDialog by remember { mutableStateOf(false) }
     var showAddCustomerDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var isWholesaleMode by remember { mutableStateOf(false) }
+    var syncEditedPrices by remember { mutableStateOf(false) }
 
     LaunchedEffect(editInvoiceId) {
         if (editInvoiceId != null && editInvoiceId > 0L) {
@@ -512,12 +514,13 @@ fun NewSaleInvoiceScreen(
             updated[existingIdx] = cur.copy(qtyText = AbotalalRepository.formatQty(newQty))
             cartRows = updated
         } else {
+            val chosenPrice = if (isWholesaleMode && product.wholesalePrice > 0.0) product.wholesalePrice else product.salePrice
             cartRows = cartRows + SaleDraftRow(
                 productId = product.id,
                 productName = product.name,
                 imageUri = product.imageUri,
                 qtyText = "1",
-                priceText = AbotalalRepository.formatMoney(product.salePrice).replace(",", "")
+                priceText = AbotalalRepository.formatMoney(chosenPrice).replace(",", "")
             )
         }
     }
@@ -721,6 +724,31 @@ fun NewSaleInvoiceScreen(
                         )
                     }
                 }
+            }
+
+            // Price Mode & Sync Controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = !isWholesaleMode,
+                    onClick = { isWholesaleMode = false },
+                    label = { Text("سعر التجزئة", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                )
+                FilterChip(
+                    selected = isWholesaleMode,
+                    onClick = { isWholesaleMode = true },
+                    label = { Text("سعر الجملة", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                )
+                Spacer(Modifier.weight(1f))
+                FilterChip(
+                    selected = syncEditedPrices,
+                    onClick = { syncEditedPrices = !syncEditedPrices },
+                    leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("مزامنة الأسعار", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                )
             }
 
             // Invoice Items Table Card (displays product images!)
@@ -970,6 +998,23 @@ fun NewSaleInvoiceScreen(
                 icon = Icons.Default.Description,
                 onClick = {
                     val pair = buildSalePair() ?: return@GlossyActionButton
+                    if (syncEditedPrices) {
+                        cartRows.forEach { row ->
+                            if (row.productId > 0L) {
+                                val p = products.firstOrNull { it.id == row.productId }
+                                val editedPrice = row.priceText.toDoubleOrNull() ?: 0.0
+                                if (p != null && editedPrice > 0.0) {
+                                    viewModel.updateProductPrices(
+                                        productId = p.id,
+                                        purchasePrice = p.purchasePrice,
+                                        salePrice = if (!isWholesaleMode) editedPrice else p.salePrice,
+                                        wholesalePrice = if (isWholesaleMode) editedPrice else p.wholesalePrice,
+                                        silent = true
+                                    )
+                                }
+                            }
+                        }
+                    }
                     viewModel.saveSaleInvoice(pair.first, pair.second) { onBack() }
                 },
                 compactHorizontal = true,

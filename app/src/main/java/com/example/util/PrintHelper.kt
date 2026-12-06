@@ -8,7 +8,11 @@ import android.webkit.WebViewClient
 import com.example.data.local.*
 import com.example.data.prefs.AppSettings
 import com.example.data.repository.AbotalalRepository
+import com.example.data.repository.CustomerDebtSummary
+import com.google.zxing.BarcodeFormat
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 object PrintHelper {
@@ -231,14 +235,18 @@ object PrintHelper {
         settings: AppSettings,
         products: List<ProductEntity>
     ) {
+        val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
         val rows = products.mapIndexed { idx, p ->
+            val addedDate = sdf.format(Date(p.createdAt))
             """
             <tr>
               <td>${idx + 1}</td>
               <td>${escape(p.name)}</td>
-              <td>${escape(p.barcode.ifBlank { "-" })}</td>
+              <td>${escape(p.categoryName.ifBlank { "عام" })}</td>
+              <td>${escape(p.unitName.ifBlank { "حبة" })}</td>
+              <td>${escape(addedDate)}</td>
               <td>${escape(p.expiryDate.ifBlank { "-" })}</td>
-              <td>${AbotalalRepository.formatQty(p.currentQuantity)} ${escape(p.unitName)}</td>
+              <td>${AbotalalRepository.formatQty(p.currentQuantity)}</td>
               <td>${formatEnglish(p.purchasePrice)}</td>
               <td>${formatEnglish(p.salePrice)}</td>
             </tr>
@@ -246,22 +254,245 @@ object PrintHelper {
         }.joinToString("\n")
 
         val totalStockValue = products.sumOf { it.currentQuantity * it.purchasePrice }
+        val totalRetailValue = products.sumOf { it.currentQuantity * it.salePrice }
         val html = buildDocumentHtml(
             companyName = settings.companyName,
-            companySub = "تقرير قائمة المنتجات والمخزون",
+            companySub = "كشف المنتجات الفخم الشامل والمخزون",
             title = "تقرير المنتجات",
             metaRows = """
                 <div><b>تاريخ التقرير:</b> ${AbotalalRepository.todayFormatted()}</div>
                 <div><b>عدد الأصناف:</b> ${NumberFormat.getIntegerInstance(Locale.US).format(products.size)}</div>
             """.trimIndent(),
-            tableHeader = "<tr><th>م</th><th>المنتج</th><th>الباركود</th><th>الصلاحية</th><th>الكمية</th><th>سعر الشراء</th><th>سعر البيع</th></tr>",
+            tableHeader = "<tr><th>م</th><th>اسم المنتج</th><th>النوع</th><th>الوحدة</th><th>تاريخ الإضافة</th><th>الصلاحية</th><th>الكمية</th><th>الشراء</th><th>البيع</th></tr>",
             tableRows = rows,
             summaryHtml = """
-                <div class="grand">إجمالي قيمة المخزون (بالتكلفة): ${formatEnglish(totalStockValue)} ${escape(settings.currency)}</div>
+                <div>إجمالي قيمة المخزون بالتكلفة: <b>${formatEnglish(totalStockValue)} ${escape(settings.currency)}</b></div>
+                <div class="grand">إجمالي القيمة البيعية المتوقعة: ${formatEnglish(totalRetailValue)} ${escape(settings.currency)}</div>
+            """.trimIndent(),
+            notes = "تم إصدار كشف المنتجات الكامل من نظام ABOTALAL SOFT"
+        )
+        printHtml(context, "Products_Report", html)
+    }
+
+    fun printNetworkCardSaleReceipt(
+        context: Context,
+        settings: AppSettings,
+        sale: NetworkCardSaleEntity
+    ) {
+        val barcodeDataUrl = BarcodeGenerator.toBase64PngDataUrl(sale.cardNumber, BarcodeFormat.CODE_128, 480, 110)
+        val qrDataUrl = BarcodeGenerator.toBase64PngDataUrl(sale.cardNumber, BarcodeFormat.QR_CODE, 220, 220)
+        val payInfo = ShareHelper.paymentLabel(sale.paymentMethod, sale.walletName, sale.walletNoticeNumber)
+        val extra = """
+            <div style="text-align:center;margin:18px 0;padding:14px;border:2px dashed #0047B3;border-radius:10px;background:#F7FAFF;">
+              <div style="font-size:13px;color:#4F658B;margin-bottom:6px;">رقم كرت الشبكة</div>
+              <div style="font-size:24px;font-weight:bold;letter-spacing:2px;color:#0B224B;margin-bottom:10px;">${escape(sale.cardNumber)}</div>
+              ${if (barcodeDataUrl.isNotBlank()) "<img src='$barcodeDataUrl' style='max-width:90%;height:75px;margin:4px auto;display:block;'/><br/>" else ""}
+              ${if (qrDataUrl.isNotBlank()) "<img src='$qrDataUrl' style='width:120px;height:120px;margin:4px auto;display:block;'/>" else ""}
+              <div style="font-size:11px;color:#6E82A6;margin-top:4px;">امسح الباركود بكاميرا الهاتف للتعبئة السريعة</div>
+            </div>
+        """.trimIndent()
+
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = "قسم كروت الشبكات - إيصال بيع كرت",
+            title = "فاتورة كرت شبكة",
+            metaRows = """
+                <div><b>رقم الفاتورة:</b> ${escape(sale.invoiceNumber)}</div>
+                <div><b>التاريخ:</b> ${escape(sale.saleDate)}</div>
+                <div><b>الفئة:</b> ${escape(sale.categoryName)}</div>
+                <div><b>العميل:</b> ${escape(sale.customerName)}</div>
+                <div><b>طريقة الدفع:</b> ${escape(payInfo)}</div>
+            """.trimIndent(),
+            tableHeader = "<tr><th>الفئة</th><th>رقم الكرت</th><th>السعر (${escape(settings.currency)})</th></tr>",
+            tableRows = "<tr><td>${escape(sale.categoryName)}</td><td><b>${escape(sale.cardNumber)}</b></td><td>${formatEnglish(sale.salePrice)}</td></tr>",
+            summaryHtml = "<div class='grand'>الإجمالي المدفوع: ${formatEnglish(sale.salePrice)} ${escape(settings.currency)}</div>$extra",
+            notes = sale.notes
+        )
+        printHtml(context, "NetworkCard_${sale.invoiceNumber}", html)
+    }
+
+    fun printNetworkCardsReport(
+        context: Context,
+        settings: AppSettings,
+        sales: List<NetworkCardSaleEntity>,
+        availableCount: Int
+    ) {
+        val rows = sales.mapIndexed { idx, s ->
+            """
+            <tr>
+              <td>${idx + 1}</td>
+              <td>${escape(s.invoiceNumber)}</td>
+              <td>${escape(s.categoryName)}</td>
+              <td>${escape(s.cardNumber)}</td>
+              <td>${escape(s.customerName)}</td>
+              <td>${escape(s.saleDate)}</td>
+              <td>${formatEnglish(s.salePrice)}</td>
+              <td>${formatEnglish(s.profit)}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+        val totalSales = sales.sumOf { it.salePrice }
+        val totalProfit = sales.sumOf { it.profit }
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = "التقرير المستقل لقسم كروت الشبكات",
+            title = "تقرير كروت الشبكات",
+            metaRows = """
+                <div><b>تاريخ التقرير:</b> ${AbotalalRepository.todayFormatted()}</div>
+                <div><b>الكروت المتوفرة حالياً:</b> $availableCount كرت</div>
+                <div><b>عدد الكروت المباعة:</b> ${sales.size} كرت</div>
+            """.trimIndent(),
+            tableHeader = "<tr><th>م</th><th>الفاتورة</th><th>الفئة</th><th>رقم الكرت</th><th>العميل</th><th>التاريخ</th><th>البيع</th><th>الربح</th></tr>",
+            tableRows = rows,
+            summaryHtml = """
+                <div>إجمالي مبيعات الكروت: <b>${formatEnglish(totalSales)} ${escape(settings.currency)}</b></div>
+                <div class="grand">صافي ربح الكروت: ${formatEnglish(totalProfit)} ${escape(settings.currency)}</div>
             """.trimIndent(),
             notes = ""
         )
-        printHtml(context, "Products_Report", html)
+        printHtml(context, "NetworkCards_Report", html)
+    }
+
+    fun printReturnInvoice(
+        context: Context,
+        settings: AppSettings,
+        returnInv: ReturnInvoiceEntity,
+        items: List<ReturnItemEntity>
+    ) {
+        val typeTitle = if (returnInv.returnType == "SALE_RETURN") "فاتورة مرتجع مبيعات" else "فاتورة مرتجع مشتريات"
+        val partyTitle = if (returnInv.returnType == "SALE_RETURN") "العميل" else "المورد"
+        val refundLabel = when (returnInv.refundMethod) {
+            "CREDIT_ADJUST" -> "خصم/تسوية من الحساب الآجل"
+            "WALLET" -> "${returnInv.walletName} (${returnInv.walletNoticeNumber})"
+            else -> "نقدي"
+        }
+        val rows = items.mapIndexed { idx, item ->
+            """
+            <tr>
+              <td>${idx + 1}</td>
+              <td>${escape(item.productName)}</td>
+              <td>${AbotalalRepository.formatQty(item.quantity)}</td>
+              <td>${formatEnglish(item.unitPrice)}</td>
+              <td>${formatEnglish(item.lineTotal)}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = "قسم المرتجعات والمردودات",
+            title = typeTitle,
+            metaRows = """
+                <div><b>رقم المرتجع:</b> ${escape(returnInv.returnNumber)}</div>
+                <div><b>التاريخ:</b> ${escape(returnInv.returnDate)}</div>
+                <div><b>$partyTitle:</b> ${escape(returnInv.partyName)}</div>
+                <div><b>المرجع:</b> ${escape(returnInv.originalInvoiceNumber.ifBlank { "-" })}</div>
+                <div><b>طريقة التسوية:</b> ${escape(refundLabel)}</div>
+            """.trimIndent(),
+            tableHeader = "<tr><th>م</th><th>الصنف</th><th>الكمية المرتجعة</th><th>السعر</th><th>الإجمالي</th></tr>",
+            tableRows = rows,
+            summaryHtml = "<div class='grand'>إجمالي قيمة المرتجع: ${formatEnglish(returnInv.totalAmount)} ${escape(settings.currency)}</div>",
+            notes = returnInv.notes
+        )
+        printHtml(context, "Return_${returnInv.returnNumber}", html)
+    }
+
+    fun printCustomerDebtStatement(
+        context: Context,
+        settings: AppSettings,
+        debt: CustomerDebtSummary
+    ) {
+        val rows = debt.lines.mapIndexed { idx, line ->
+            """
+            <tr>
+              <td>${idx + 1}</td>
+              <td>${escape(line.date)}</td>
+              <td>${escape(line.refNumber)}</td>
+              <td>${escape(line.description)}</td>
+              <td>${formatEnglish(line.debit)}</td>
+              <td>${formatEnglish(line.credit)}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = "كشف حساب ومديونية عميل",
+            title = "كشف ذمة عميل",
+            metaRows = """
+                <div><b>اسم العميل:</b> ${escape(debt.customerName)}</div>
+                <div><b>الهاتف:</b> ${escape(debt.phone.ifBlank { "-" })}</div>
+                ${if (debt.roomNumber.isNotBlank()) "<div><b>رقم الغرفة:</b> ${escape(debt.roomNumber)}</div>" else ""}
+                <div><b>تاريخ الكشف:</b> ${AbotalalRepository.todayFormatted()}</div>
+            """.trimIndent(),
+            tableHeader = "<tr><th>م</th><th>التاريخ</th><th>المرجع</th><th>البيان</th><th>عليه (مدين)</th><th>له (سداد)</th></tr>",
+            tableRows = rows,
+            summaryHtml = """
+                <div>إجمالي الفواتير الآجلة: <b>${formatEnglish(debt.totalDebit)} ${escape(settings.currency)}</b></div>
+                <div>إجمالي المدفوع والمرتجع: <b>${formatEnglish(debt.totalPaid)} ${escape(settings.currency)}</b></div>
+                <div class="grand">الرصيد المتبقي (الدين): ${formatEnglish(debt.remainingDebt)} ${escape(settings.currency)}</div>
+            """.trimIndent(),
+            notes = "يرجى مراجعة الحساب وسداد المبلغ المتبقي"
+        )
+        printHtml(context, "Debt_${debt.customerName}", html)
+    }
+
+    fun printDailyClosingReport(
+        context: Context,
+        settings: AppSettings,
+        closing: DailyClosingEntity
+    ) {
+        val rows = """
+            <tr><td>1</td><td>مبيعات المنتجات الرئيسية</td><td>${closing.salesCount} فاتورة</td><td>${formatEnglish(closing.salesTotal)}</td><td>${formatEnglish(closing.salesProfit)}</td></tr>
+            <tr><td>2</td><td>قسم المغسلة (خدمات الغسيل والكوي)</td><td>${closing.laundryCount} فاتورة</td><td>${formatEnglish(closing.laundryTotal)}</td><td>${formatEnglish(closing.laundryTotal)}</td></tr>
+            <tr><td>3</td><td>قسم كروت الشبكات</td><td>${closing.cardsCount} كرت</td><td>${formatEnglish(closing.cardsTotal)}</td><td>${formatEnglish(closing.cardsProfit)}</td></tr>
+            <tr><td>4</td><td>مرتجعات المبيعات (-)</td><td>-</td><td>-${formatEnglish(closing.returnsTotal)}</td><td>-${formatEnglish(closing.returnsTotal)}</td></tr>
+            <tr><td>5</td><td>المصروفات التشغيلية (-)</td><td>-</td><td>-</td><td>-${formatEnglish(closing.expensesTotal)}</td></tr>
+        """.trimIndent()
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = "تقرير الإغلاق اليومي الشامل",
+            title = "إغلاق يومي ${escape(closing.closingNumber)}",
+            metaRows = """
+                <div><b>رقم الإغلاق:</b> ${escape(closing.closingNumber)}</div>
+                <div><b>تاريخ الإغلاق:</b> ${escape(closing.closingDate)}</div>
+                <div><b>وقت الإغلاق:</b> ${escape(closing.closingTime)}</div>
+                <div><b>نوع الإغلاق:</b> ${if (closing.resetCountersApplied) "مع تصفير العداد اليومي" else "مستمر تراكمي"}</div>
+            """.trimIndent(),
+            tableHeader = "<tr><th>م</th><th>القسم</th><th>العدد</th><th>الإيراد</th><th>الربح/الأثر</th></tr>",
+            tableRows = rows,
+            summaryHtml = """
+                <div>إجمالي الإيرادات الصافية: <b>${formatEnglish(closing.grandTotalRevenue)} ${escape(settings.currency)}</b></div>
+                <div>الرصيد النقدي بالصندوق: <b>${formatEnglish(closing.cashInHand)} ${escape(settings.currency)}</b></div>
+                <div class="grand">صافي الربح النهائي: ${formatEnglish(closing.netProfit)} ${escape(settings.currency)}</div>
+            """.trimIndent(),
+            notes = closing.notes
+        )
+        printHtml(context, "DailyClosing_${closing.closingNumber}", html)
+    }
+
+    fun printCustomReportTable(
+        context: Context,
+        settings: AppSettings,
+        title: String,
+        subtitle: String,
+        headers: List<String>,
+        rows: List<List<String>>,
+        summaryHtml: String
+    ) {
+        val headerHtml = "<tr>" + headers.joinToString("") { "<th>${escape(it)}</th>" } + "</tr>"
+        val bodyHtml = rows.joinToString("\n") { row ->
+            "<tr>" + row.joinToString("") { "<td>${escape(it)}</td>" } + "</tr>"
+        }
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = subtitle,
+            title = title,
+            metaRows = "<div><b>تاريخ الإصدار:</b> ${AbotalalRepository.todayFormatted()}</div><div><b>عدد السجلات:</b> ${rows.size}</div>",
+            tableHeader = headerHtml,
+            tableRows = bodyHtml,
+            summaryHtml = summaryHtml,
+            notes = "تقرير احترافي صادر عن نظام ABOTALAL SOFT"
+        )
+        printHtml(context, "Report_${System.currentTimeMillis() % 10000}", html)
     }
 
     fun printFinancialSummary(
@@ -327,7 +558,8 @@ object PrintHelper {
         <head>
         <meta charset="utf-8"/>
         <style>
-          body { font-family: sans-serif; color: #0B224B; margin: 20px; }
+          @font-face { font-family: 'CairoApp'; src: url('file:///android_res/font/cairo_bold.ttf'); }
+          body { font-family: 'CairoApp', sans-serif; color: #0B224B; margin: 20px; }
           .header { background: linear-gradient(90deg, #003B9E, #0E74F4); color: white; padding: 16px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center; }
           .brand { font-size: 20px; font-weight: bold; }
           .title { font-size: 22px; font-weight: bold; text-align: left; }

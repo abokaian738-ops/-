@@ -9,12 +9,17 @@ import com.example.data.local.*
 import com.example.data.prefs.AppSettings
 import com.example.data.prefs.SettingsRepository
 import com.example.data.repository.AbotalalRepository
+import com.example.data.repository.CustomerDebtSummary
 import com.example.security.CryptoManager
 import com.example.util.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class DashboardMetrics(
     val currentBalance: Double = 0.0,
@@ -26,7 +31,9 @@ data class DashboardMetrics(
     val todayPurchasesAmount: Double = 0.0,
     val lowStockCount: Int = 0,
     val expiringSoonCount: Int = 0,
-    val expiredCount: Int = 0
+    val expiredCount: Int = 0,
+    val totalCustomerDebts: Double = 0.0,
+    val availableNetworkCardsCount: Int = 0
 )
 
 class AbotalalViewModel(application: Application) : AndroidViewModel(application) {
@@ -75,6 +82,9 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
     private val _sales = MutableStateFlow<List<SaleInvoiceEntity>>(emptyList())
     val sales: StateFlow<List<SaleInvoiceEntity>> = _sales.asStateFlow()
 
+    private val _allSaleItems = MutableStateFlow<List<SaleItemEntity>>(emptyList())
+    val allSaleItems: StateFlow<List<SaleItemEntity>> = _allSaleItems.asStateFlow()
+
     private val _laundryInvoices = MutableStateFlow<List<LaundryInvoiceEntity>>(emptyList())
     val laundryInvoices: StateFlow<List<LaundryInvoiceEntity>> = _laundryInvoices.asStateFlow()
 
@@ -93,21 +103,57 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
     private val _journalEntries = MutableStateFlow<List<JournalEntryEntity>>(emptyList())
     val journalEntries: StateFlow<List<JournalEntryEntity>> = _journalEntries.asStateFlow()
 
+    private val _networkCardCategories = MutableStateFlow<List<NetworkCardCategoryEntity>>(emptyList())
+    val networkCardCategories: StateFlow<List<NetworkCardCategoryEntity>> = _networkCardCategories.asStateFlow()
+
+    private val _networkCards = MutableStateFlow<List<NetworkCardEntity>>(emptyList())
+    val networkCards: StateFlow<List<NetworkCardEntity>> = _networkCards.asStateFlow()
+
+    private val _networkCardSales = MutableStateFlow<List<NetworkCardSaleEntity>>(emptyList())
+    val networkCardSales: StateFlow<List<NetworkCardSaleEntity>> = _networkCardSales.asStateFlow()
+
+    private val _returnInvoices = MutableStateFlow<List<ReturnInvoiceEntity>>(emptyList())
+    val returnInvoices: StateFlow<List<ReturnInvoiceEntity>> = _returnInvoices.asStateFlow()
+
+    private val _dailyClosings = MutableStateFlow<List<DailyClosingEntity>>(emptyList())
+    val dailyClosings: StateFlow<List<DailyClosingEntity>> = _dailyClosings.asStateFlow()
+
+    private val _localBackups = MutableStateFlow<List<File>>(emptyList())
+    val localBackups: StateFlow<List<File>> = _localBackups.asStateFlow()
+
+    val customerDebts: StateFlow<List<CustomerDebtSummary>> = combine(
+        combine(_customers, _sales, _laundryInvoices) { c, s, l -> Triple(c, s, l) },
+        combine(_networkCardSales, _returnInvoices, _vouchers) { ncs, r, v -> Triple(ncs, r, v) }
+    ) { (c, s, l), (ncs, r, v) ->
+        AbotalalRepository.computeCustomerDebts(c, s, l, ncs, r, v)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val dashboardMetrics: StateFlow<DashboardMetrics> = combine(
-        _accounts,
-        _sales,
-        _purchases,
-        _products,
-        settings
-    ) { accounts, sales, purchases, products, appSettings ->
+        combine(_accounts, _sales, _purchases) { a, s, p -> Triple(a, s, p) },
+        combine(_products, _networkCards, settings) { pr, nc, st -> Triple(pr, nc, st) },
+        customerDebts
+    ) { (accounts, sales, purchases), (products, networkCards, appSettings), debts ->
         val today = AbotalalRepository.todayFormatted()
         val cashBalance = accounts.firstOrNull { it.code == "1001" }?.balance ?: 0.0
         val completedSales = sales.filter { it.status == "COMPLETED" }
         val completedPurchases = purchases.filter { it.status == "COMPLETED" }
-        val todaySales = completedSales.filter { it.invoiceDate == today }
-        val todayPurchases = completedPurchases.filter { it.invoiceDate == today }
-        val threshold = appSettings.expiryAlertDaysBefore.toLong()
 
+        val useClosingCutoff = appSettings.dailyClosingEnabled &&
+            appSettings.dailyClosingResetCounters &&
+            appSettings.lastDailyClosingTimestamp > 0L
+
+        val todaySales = if (useClosingCutoff) {
+            completedSales.filter { it.invoiceTimestamp > appSettings.lastDailyClosingTimestamp }
+        } else {
+            completedSales.filter { it.invoiceDate == today }
+        }
+        val todayPurchases = if (useClosingCutoff) {
+            completedPurchases.filter { it.invoiceTimestamp > appSettings.lastDailyClosingTimestamp }
+        } else {
+            completedPurchases.filter { it.invoiceDate == today }
+        }
+
+        val threshold = appSettings.expiryAlertDaysBefore.toLong()
         val expired = products.count {
             val d = AbotalalRepository.daysUntilExpiry(it.expiryDate)
             d != null && d < 0
@@ -127,7 +173,9 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
             todayPurchasesAmount = AbotalalRepository.round2(todayPurchases.sumOf { it.totalAmount }),
             lowStockCount = products.count { it.minStock > 0.0 && it.currentQuantity <= it.minStock },
             expiringSoonCount = expiringSoon,
-            expiredCount = expired
+            expiredCount = expired,
+            totalCustomerDebts = AbotalalRepository.round2(debts.sumOf { it.remainingDebt }),
+            availableNetworkCardsCount = networkCards.count { it.status == "AVAILABLE" }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardMetrics())
 
@@ -154,6 +202,8 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
                 ctx,
                 currentSettings.notificationsEnabled && currentSettings.backgroundMonitoringEnabled
             )
+            NotificationHelper.scheduleAutoBackup(ctx, currentSettings)
+            _localBackups.value = NotificationHelper.listLocalBackups(ctx)
 
             launch { repo.warehouses.collect { _warehouses.value = it } }
             launch { repo.categories.collect { _categories.value = it } }
@@ -162,21 +212,23 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
             launch { repo.customers.collect { _customers.value = it } }
             launch { repo.salesReps.collect { _salesReps.value = it } }
             launch { repo.wallets.collect { _wallets.value = it } }
-            launch {
-                repo.products.collect { list ->
-                    _products.value = list
-                }
-            }
+            launch { repo.products.collect { _products.value = it } }
             launch { repo.purchases.collect { _purchases.value = it } }
             launch { repo.sales.collect { _sales.value = it } }
+            launch { repo.allSaleItems.collect { _allSaleItems.value = it } }
             launch { repo.laundryInvoices.collect { _laundryInvoices.value = it } }
             launch { repo.inventoryAudits.collect { _inventoryAudits.value = it } }
             launch { repo.vouchers.collect { _vouchers.value = it } }
             launch { repo.stockMovements.collect { _stockMovements.value = it } }
             launch { repo.accounts.collect { _accounts.value = it } }
             launch { repo.journalEntries.collect { _journalEntries.value = it } }
+            launch { repo.networkCardCategories.collect { _networkCardCategories.value = it } }
+            launch { repo.networkCards.collect { _networkCards.value = it } }
+            launch { repo.networkCardSales.collect { _networkCardSales.value = it } }
+            launch { repo.returnInvoices.collect { _returnInvoices.value = it } }
+            launch { repo.dailyClosings.collect { _dailyClosings.value = it } }
 
-            // Run initial expiry & low stock check on launch
+            // Run initial expiry, low stock & backup reminder check on launch
             withContext(Dispatchers.IO) {
                 val prods = repo.getProductsSync()
                 NotificationHelper.evaluateAndNotify(
@@ -187,6 +239,7 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
                     lowStockAlertsEnabled = currentSettings.lowStockAlertsEnabled,
                     daysThreshold = currentSettings.expiryAlertDaysBefore
                 )
+                NotificationHelper.checkBackupReminder(ctx, currentSettings)
             }
         }
     }
@@ -373,6 +426,20 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repo.updateProductImage(productId, imageUri)
             showMessage("تم حفظ صورة المنتج وربطها بالمبيعات والمخزون")
+        }
+    }
+
+    fun updateProductPrices(
+        productId: Long,
+        purchasePrice: Double,
+        salePrice: Double,
+        wholesalePrice: Double,
+        silent: Boolean = false
+    ) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.updateProductPrices(productId, purchasePrice, salePrice, wholesalePrice)
+            if (!silent) showMessage("تم تحديث أسعار المنتج ومزامنتها في النظام")
         }
     }
 
@@ -570,6 +637,211 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // --- Network Cards Module ---
+    fun saveNetworkCardCategory(category: NetworkCardCategoryEntity, onSaved: (Long) -> Unit = {}) {
+        val repo = repository ?: return
+        if (category.name.isBlank()) {
+            showMessage("يرجى إدخال اسم فئة الكرت")
+            return
+        }
+        viewModelScope.launch {
+            val id = repo.saveNetworkCardCategory(category)
+            showMessage("تم حفظ فئة الكرت بنجاح")
+            onSaved(id)
+        }
+    }
+
+    fun deleteNetworkCardCategory(category: NetworkCardCategoryEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteNetworkCardCategory(category)
+            showMessage("تم حذف فئة الكرت")
+        }
+    }
+
+    fun addNetworkCardsBatch(
+        categoryId: Long,
+        categoryName: String,
+        purchasePrice: Double,
+        salePrice: Double,
+        cardNumbers: List<String>,
+        onDone: (Int) -> Unit = {}
+    ) {
+        val repo = repository ?: return
+        if (cardNumbers.isEmpty()) {
+            showMessage("لا توجد أرقام كروت صالحة للإضافة")
+            return
+        }
+        viewModelScope.launch {
+            val added = repo.addNetworkCardsBatch(categoryId, categoryName, purchasePrice, salePrice, cardNumbers)
+            showMessage(if (added > 0) "تمت إضافة $added كرت بنجاح إلى المخزون" else "جميع الأرقام مكررة أو موجودة مسبقاً")
+            onDone(added)
+        }
+    }
+
+    fun updateNetworkCard(card: NetworkCardEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.updateNetworkCard(card)
+            showMessage("تم تحديث بيانات الكرت")
+        }
+    }
+
+    fun deleteNetworkCard(card: NetworkCardEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteNetworkCard(card)
+            showMessage("تم حذف الكرت")
+        }
+    }
+
+    fun sellNetworkCard(
+        categoryId: Long,
+        specificCardId: Long? = null,
+        customerId: Long = 0,
+        customerName: String = "عميل نقدي",
+        customerPhone: String = "",
+        paymentMethod: String = "CASH",
+        walletName: String = "",
+        walletNoticeNumber: String = "",
+        saleDate: String = AbotalalRepository.todayFormatted(),
+        notes: String = "",
+        onSold: (NetworkCardSaleEntity) -> Unit = {}
+    ) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            val sale = repo.sellNetworkCard(
+                categoryId = categoryId,
+                specificCardId = specificCardId,
+                customerId = customerId,
+                customerName = customerName,
+                customerPhone = customerPhone,
+                paymentMethod = paymentMethod,
+                walletName = walletName,
+                walletNoticeNumber = walletNoticeNumber,
+                saleDate = saleDate,
+                notes = notes
+            )
+            if (sale == null) {
+                showMessage("لا توجد كروت متاحة للبيع في هذه الفئة حالياً")
+            } else {
+                showMessage("تم بيع الكرت (${sale.cardNumber}) بنجاح")
+                onSold(sale)
+            }
+        }
+    }
+
+    fun deleteNetworkCardSale(sale: NetworkCardSaleEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteNetworkCardSale(sale)
+            showMessage("تم إلغاء عملية البيع وإرجاع الكرت للمخزون")
+        }
+    }
+
+    // --- Returns Module ---
+    suspend fun nextReturnNumber(returnType: String): String =
+        repository?.nextReturnNumber(returnType) ?: if (returnType == "PURCHASE_RETURN") "PR-00001" else "SR-00001"
+
+    suspend fun getReturnWithItems(id: Long) = repository?.getReturnWithItems(id)
+
+    fun saveReturnInvoice(
+        returnInv: ReturnInvoiceEntity,
+        items: List<ReturnItemEntity>,
+        onSaved: (Long) -> Unit = {}
+    ) {
+        val repo = repository ?: return
+        if (items.isEmpty()) {
+            showMessage("يرجى إضافة صنف واحد على الأقل للمرتجع")
+            return
+        }
+        viewModelScope.launch {
+            val savedId = repo.saveReturnInvoice(returnInv, items)
+            showMessage("تم حفظ المرتجع وتحديث المخزون والحسابات بنجاح")
+            onSaved(savedId)
+        }
+    }
+
+    fun deleteReturnInvoice(id: Long) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteReturnInvoice(id)
+            showMessage("تم حذف فاتورة المرتجع وعكس أثرها")
+        }
+    }
+
+    // --- Customer Debt Collection ---
+    fun collectCustomerDebt(
+        customerId: Long,
+        customerName: String,
+        amount: Double,
+        date: String,
+        paymentMethod: String = "CASH",
+        walletName: String = "",
+        walletNoticeNumber: String = "",
+        notes: String = ""
+    ) {
+        val repo = repository ?: return
+        if (amount <= 0.0) {
+            showMessage("يرجى إدخال مبلغ سداد صحيح")
+            return
+        }
+        viewModelScope.launch {
+            repo.collectCustomerDebt(
+                customerId = customerId,
+                customerName = customerName,
+                amount = amount,
+                date = date,
+                paymentMethod = paymentMethod,
+                walletName = walletName,
+                walletNoticeNumber = walletNoticeNumber,
+                notes = notes
+            )
+            showMessage("تم تسجيل سداد الدين من $customerName بنجاح")
+        }
+    }
+
+    // --- Daily Closing ---
+    suspend fun buildLiveDailyClosingDraft(
+        closingDate: String = AbotalalRepository.todayFormatted(),
+        closingTime: String = AbotalalRepository.nowTimeFormatted(),
+        notes: String = ""
+    ): DailyClosingEntity? {
+        val repo = repository ?: return null
+        val s = settings.value
+        val since = if (s.dailyClosingResetCounters) s.lastDailyClosingTimestamp else 0L
+        return repo.buildLiveDailyClosingDraft(
+            sinceTimestamp = since,
+            closingDate = closingDate,
+            closingTime = closingTime,
+            resetCountersApplied = s.dailyClosingResetCounters,
+            notes = notes
+        )
+    }
+
+    fun saveDailyClosing(closing: DailyClosingEntity, applyResetTimestamp: Boolean, onSaved: () -> Unit = {}) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.saveDailyClosing(closing)
+            if (applyResetTimestamp) {
+                settingsRepo.updateLastDailyClosingTimestamp(closing.periodEndTimestamp)
+            }
+            showMessage(
+                if (applyResetTimestamp) "تم حفظ الإغلاق اليومي (${closing.closingNumber}) وتصفير عداد اليوم"
+                else "تم حفظ الإغلاق اليومي (${closing.closingNumber}) بنجاح"
+            )
+            onSaved()
+        }
+    }
+
+    fun deleteDailyClosing(closing: DailyClosingEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteDailyClosing(closing)
+            showMessage("تم حذف سجل الإغلاق")
+        }
+    }
+
     // --- Settings & Security ---
     fun updateSettings(updated: AppSettings) {
         val ctx = getApplication<Application>()
@@ -579,6 +851,7 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
                 ctx,
                 updated.notificationsEnabled && updated.backgroundMonitoringEnabled
             )
+            NotificationHelper.scheduleAutoBackup(ctx, updated)
             showMessage("تم حفظ الإعدادات بنجاح")
         }
     }
@@ -601,7 +874,11 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- Encrypted Backup & Restore ---
+    // --- Backup & Restore (Encrypted + Text/JSON + Auto Local Backups) ---
+    fun refreshLocalBackups() {
+        _localBackups.value = NotificationHelper.listLocalBackups(getApplication())
+    }
+
     fun exportEncryptedBackup(context: Context, uri: Uri, password: String) {
         val repo = repository ?: return
         if (password.length < 4) {
@@ -615,10 +892,56 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
                     context.contentResolver.openOutputStream(uri)?.use { it.write(encrypted) }
                         ?: error("تعذر فتح مسار الحفظ")
                 }
+                settingsRepo.updateLastBackupTimestamp(System.currentTimeMillis())
             }.onSuccess {
                 showMessage("تم تصدير النسخة الاحتياطية المشفرة (AES-256) بنجاح")
             }.onFailure { err ->
                 showMessage("فشل التصدير: ${err.localizedMessage ?: "خطأ غير متوقع"}")
+            }
+        }
+    }
+
+    fun exportTextBackup(context: Context, uri: Uri) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            runCatching {
+                val text = withContext(Dispatchers.IO) { repo.exportTextBackup() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                        ?: error("تعذر فتح مسار الحفظ")
+                }
+                settingsRepo.updateLastBackupTimestamp(System.currentTimeMillis())
+            }.onSuccess {
+                showMessage("تم تصدير النسخة الاحتياطية النصية الشاملة بنجاح")
+            }.onFailure { err ->
+                showMessage("فشل التصدير: ${err.localizedMessage ?: "خطأ غير متوقع"}")
+            }
+        }
+    }
+
+    fun createLocalAutoBackupNow(format: String = settings.value.autoBackupFormat) {
+        val repo = repository ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val dir = NotificationHelper.localBackupDir(ctx)
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    if (format == "TEXT") {
+                        val file = File(dir, "backup_${stamp}.json")
+                        file.writeText(repo.exportTextBackup(), Charsets.UTF_8)
+                    } else {
+                        val pass = String(CryptoManager.getOrCreateDatabasePassphrase(ctx), Charsets.UTF_8)
+                        val file = File(dir, "backup_${stamp}.abotalal")
+                        file.writeBytes(repo.exportEncryptedBackup(pass))
+                    }
+                    settingsRepo.updateLastBackupTimestamp(System.currentTimeMillis())
+                }
+                refreshLocalBackups()
+            }.onSuccess {
+                showMessage("تم إنشاء نسخة احتياطية محلية فورية بنجاح")
+            }.onFailure {
+                showMessage("تعذر إنشاء النسخة المحلية: ${it.localizedMessage}")
             }
         }
     }
@@ -641,5 +964,53 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
                 showMessage("فشل الاستعادة: تأكد من كلمة المرور وصلاحية الملف")
             }
         }
+    }
+
+    fun restoreTextBackup(context: Context, uri: Uri) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            runCatching {
+                val content = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("تعذر قراءة الملف")
+                }
+                withContext(Dispatchers.IO) { repo.restoreTextBackup(content) }
+            }.onSuccess {
+                showMessage("تمت استعادة النسخة النصية الشاملة بنجاح")
+            }.onFailure {
+                showMessage("فشل استعادة النسخة النصية: تأكد من سلامة الملف")
+            }
+        }
+    }
+
+    fun restoreLocalBackupFile(file: File, manualPassword: String = "") {
+        val repo = repository ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    if (file.name.endsWith(".json") || file.name.endsWith(".txt")) {
+                        repo.restoreTextBackup(file.readText(Charsets.UTF_8))
+                    } else {
+                        val pass = manualPassword.ifBlank {
+                            String(CryptoManager.getOrCreateDatabasePassphrase(ctx), Charsets.UTF_8)
+                        }
+                        repo.restoreEncryptedBackup(file.readBytes(), pass)
+                    }
+                }
+            }.onSuccess {
+                showMessage("تمت استعادة النسخة المحلية بنجاح")
+            }.onFailure {
+                showMessage("تعذر استعادة النسخة المحلية")
+            }
+        }
+    }
+
+    fun deleteLocalBackupFile(file: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { file.delete() }
+            refreshLocalBackups()
+        }
+        showMessage("تم حذف ملف النسخة المحلية")
     }
 }

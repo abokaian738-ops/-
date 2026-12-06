@@ -39,6 +39,7 @@ import com.example.data.repository.AbotalalRepository
 import com.example.ui.AbotalalViewModel
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import com.example.util.ExportImportHelper
 import com.example.util.PrintHelper
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -65,6 +66,7 @@ fun ProductsListScreen(
     var selectedCategory by remember { mutableStateOf("") }
     var activeTab by remember { mutableIntStateOf(0) } // 0: All, 1: Favorites, 2: Low Stock, 3: Best Selling
     var showScanner by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
 
     val filteredProducts = remember(products, searchQuery, selectedUnit, selectedCategory, activeTab) {
         val base = products.filter { p ->
@@ -296,13 +298,13 @@ fun ProductsListScreen(
                     .testTag("add_product_btn")
             )
             GlossyActionButton(
-                text = "تقرير\nالمنتجات",
+                text = "تصدير وحفظ\nالمنتجات",
                 icon = Icons.Default.Assessment,
-                onClick = { PrintHelper.printProductsList(context, settings, filteredProducts) },
+                onClick = { showExportDialog = true },
                 modifier = Modifier.weight(1f)
             )
             GlossyActionButton(
-                text = "طباعة\nالقائمة",
+                text = "طباعة\nPDF",
                 icon = Icons.Default.Print,
                 onClick = { PrintHelper.printProductsList(context, settings, filteredProducts) },
                 modifier = Modifier.weight(1f)
@@ -310,6 +312,82 @@ fun ProductsListScreen(
         }
 
         AbotalalWaveFooter(text = "ABOTALAL SOFT .. إدارة أعمالك بكل سهولة واحترافية")
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            val csv = ExportImportHelper.productsToCsv(filteredProducts, settings.currency)
+            ExportImportHelper.writeUriText(context, uri, csv)
+                .onSuccess { viewModel.showMessage("تم تصدير كشف المنتجات إلى إكسل (CSV) بنجاح") }
+                .onFailure { viewModel.showMessage("فشل تصدير الملف") }
+        }
+    }
+
+    val exportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val txt = ExportImportHelper.productsToFormattedText(filteredProducts, settings.companyName, settings.currency)
+            ExportImportHelper.writeUriText(context, uri, txt)
+                .onSuccess { viewModel.showMessage("تم تصدير كشف المنتجات النصي الفخم بنجاح") }
+                .onFailure { viewModel.showMessage("فشل تصدير الملف") }
+        }
+    }
+
+    if (showExportDialog) {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            containerColor = Color.White,
+            title = {
+                Text("حفظ وتصدير كشف المنتجات", fontWeight = FontWeight.Bold, color = BrandBlueDark)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "يشمل اسم المنتج، التصنيف، الوحدة، الكمية، الأسعار، تاريخ الإضافة، وتاريخ الصلاحية (${filteredProducts.size} صنف):",
+                        color = BrandMutedText,
+                        fontSize = 12.sp
+                    )
+                    GlossyActionButton(
+                        text = "تصدير / طباعة كـ PDF احترافي",
+                        icon = Icons.Default.PictureAsPdf,
+                        isRed = true,
+                        onClick = {
+                            showExportDialog = false
+                            PrintHelper.printProductsList(context, settings, filteredProducts)
+                        },
+                        verticalLayout = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    GlossyActionButton(
+                        text = "تصدير إلى ملف إكسل (CSV)",
+                        icon = Icons.Default.TableChart,
+                        onClick = {
+                            showExportDialog = false
+                            exportCsvLauncher.launch("Abotalal_Products_$stamp.csv")
+                        },
+                        verticalLayout = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    GlossyActionButton(
+                        text = "تصدير إلى ملف نصي فخم (TXT)",
+                        icon = Icons.Default.Description,
+                        onClick = {
+                            showExportDialog = false
+                            exportTxtLauncher.launch("Abotalal_Products_$stamp.txt")
+                        },
+                        verticalLayout = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("إغلاق") }
+            }
+        )
     }
 
     if (showScanner) {

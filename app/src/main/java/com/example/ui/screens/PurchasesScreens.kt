@@ -897,7 +897,14 @@ fun NewPurchaseInvoiceScreen(
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "✓ يمكنك تعديل سعر الشراء مباشرة لكل صنف وسيتزامن تلقائياً مع بطاقة المنتج عند الحفظ",
+                    color = BrandBlueDark,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,

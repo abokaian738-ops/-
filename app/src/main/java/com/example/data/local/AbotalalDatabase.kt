@@ -29,15 +29,23 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         TreasuryVoucherEntity::class,
         StockMovementEntity::class,
         AccountEntity::class,
-        JournalEntryEntity::class
+        JournalEntryEntity::class,
+        NetworkCardCategoryEntity::class,
+        NetworkCardEntity::class,
+        NetworkCardSaleEntity::class,
+        ReturnInvoiceEntity::class,
+        ReturnItemEntity::class,
+        DailyClosingEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AbotalalDatabase : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun invoiceDao(): InvoiceDao
     abstract fun accountingDao(): AccountingDao
+    abstract fun networkCardsDao(): NetworkCardsDao
+    abstract fun returnsAndClosingDao(): ReturnsAndClosingDao
 
     companion object {
         private const val DB_NAME = "abotalal_soft_encrypted.db"
@@ -141,6 +149,121 @@ abstract class AbotalalDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS network_card_categories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        purchasePrice REAL NOT NULL,
+                        salePrice REAL NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS network_cards (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        categoryId INTEGER NOT NULL,
+                        categoryName TEXT NOT NULL,
+                        cardNumber TEXT NOT NULL,
+                        serialNumber TEXT NOT NULL,
+                        purchasePrice REAL NOT NULL,
+                        salePrice REAL NOT NULL,
+                        status TEXT NOT NULL,
+                        soldInvoiceId INTEGER NOT NULL,
+                        customerName TEXT NOT NULL,
+                        soldAt INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS network_card_sales (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        invoiceNumber TEXT NOT NULL,
+                        categoryId INTEGER NOT NULL,
+                        categoryName TEXT NOT NULL,
+                        cardId INTEGER NOT NULL,
+                        cardNumber TEXT NOT NULL,
+                        customerId INTEGER NOT NULL,
+                        customerName TEXT NOT NULL,
+                        customerPhone TEXT NOT NULL,
+                        paymentMethod TEXT NOT NULL,
+                        walletName TEXT NOT NULL,
+                        walletNoticeNumber TEXT NOT NULL,
+                        saleDate TEXT NOT NULL,
+                        timestamp INTEGER NOT NULL,
+                        purchasePrice REAL NOT NULL,
+                        salePrice REAL NOT NULL,
+                        profit REAL NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS return_invoices (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        returnNumber TEXT NOT NULL,
+                        returnType TEXT NOT NULL,
+                        originalInvoiceId INTEGER NOT NULL,
+                        originalInvoiceNumber TEXT NOT NULL,
+                        partyId INTEGER NOT NULL,
+                        partyName TEXT NOT NULL,
+                        returnDate TEXT NOT NULL,
+                        timestamp INTEGER NOT NULL,
+                        refundMethod TEXT NOT NULL,
+                        walletName TEXT NOT NULL,
+                        walletNoticeNumber TEXT NOT NULL,
+                        totalAmount REAL NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS return_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        returnInvoiceId INTEGER NOT NULL,
+                        productId INTEGER NOT NULL,
+                        productName TEXT NOT NULL,
+                        quantity REAL NOT NULL,
+                        unitPrice REAL NOT NULL,
+                        lineTotal REAL NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS daily_closings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        closingNumber TEXT NOT NULL,
+                        closingDate TEXT NOT NULL,
+                        closingTime TEXT NOT NULL,
+                        periodStartTimestamp INTEGER NOT NULL,
+                        periodEndTimestamp INTEGER NOT NULL,
+                        salesCount INTEGER NOT NULL,
+                        salesTotal REAL NOT NULL,
+                        salesProfit REAL NOT NULL,
+                        laundryCount INTEGER NOT NULL,
+                        laundryTotal REAL NOT NULL,
+                        cardsCount INTEGER NOT NULL,
+                        cardsTotal REAL NOT NULL,
+                        cardsProfit REAL NOT NULL,
+                        returnsTotal REAL NOT NULL,
+                        expensesTotal REAL NOT NULL,
+                        grandTotalRevenue REAL NOT NULL,
+                        netProfit REAL NOT NULL,
+                        cashInHand REAL NOT NULL,
+                        resetCountersApplied INTEGER NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+            }
+        }
+
         fun getInstance(context: Context, passphrase: ByteArray): AbotalalDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
@@ -152,7 +275,7 @@ abstract class AbotalalDatabase : RoomDatabase() {
                         DB_NAME
                     )
                         .openHelperFactory(factory)
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         .fallbackToDestructiveMigration(false)
                         .build()
                         .also { INSTANCE = it }

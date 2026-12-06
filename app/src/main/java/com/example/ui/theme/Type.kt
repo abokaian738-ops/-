@@ -9,11 +9,11 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 
 val CairoFontFamily = FontFamily(
-    Font(R.font.cairo, FontWeight.Normal),
-    Font(R.font.cairo, FontWeight.Medium),
-    Font(R.font.cairo, FontWeight.SemiBold),
-    Font(R.font.cairo, FontWeight.Bold),
-    Font(R.font.cairo, FontWeight.ExtraBold)
+    Font(R.font.cairo_bold, FontWeight.Normal),
+    Font(R.font.cairo_bold, FontWeight.Medium),
+    Font(R.font.cairo_bold, FontWeight.SemiBold),
+    Font(R.font.cairo_bold, FontWeight.Bold),
+    Font(R.font.cairo_bold, FontWeight.ExtraBold)
 )
 
 val AppTypography = Typography(

@@ -1,11 +1,13 @@
 package com.example
 
-import com.example.data.local.LaundryInvoiceEntity
-import com.example.data.local.LaundryItemEntity
+import com.example.data.local.*
 import com.example.data.prefs.AppSettings
 import com.example.data.repository.AbotalalRepository
 import com.example.security.CryptoManager
+import com.example.util.ExportImportHelper
 import com.example.util.ShareHelper
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.MultiFormatWriter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -91,5 +93,101 @@ class AccountingAndCryptoTest {
         assertTrue(msg.contains("L-00001"))
         assertTrue(msg.contains("204"))
         assertTrue(msg.contains("15.00"))
+    }
+
+    @Test
+    fun cardImportParser_extractsAndDeduplicatesTokensCleanly() {
+        val raw = """
+            رقم الكرت,ملاحظات
+            8844112200;8844112201
+            8844112202
+            8844112200
+            99110022
+        """.trimIndent()
+        val parsed = ExportImportHelper.parseCardTokensFromText(raw)
+        assertEquals(listOf("8844112200", "8844112201", "8844112202", "99110022"), parsed)
+    }
+
+    @Test
+    fun productsExport_formatsCsvAndTextWithExpiryAndCategory() {
+        val items = listOf(
+            ProductEntity(
+                id = 1L,
+                name = "شاي أبو جبل",
+                barcode = "6281001",
+                categoryName = "مشروبات",
+                unitName = "علبة",
+                purchasePrice = 10.0,
+                salePrice = 15.0,
+                wholesalePrice = 13.0,
+                currentQuantity = 12.0,
+                minStock = 3.0,
+                expiryDate = "2027/05/01"
+            )
+        )
+        val csv = ExportImportHelper.productsToCsv(items, "ريال")
+        assertTrue(csv.contains("شاي أبو جبل"))
+        assertTrue(csv.contains("2027/05/01"))
+
+        val txt = ExportImportHelper.productsToFormattedText(items, "ABOTALAL SOFT", "ريال")
+        assertTrue(txt.contains("ABOTALAL SOFT"))
+        assertTrue(txt.contains("شاي أبو جبل"))
+        assertTrue(txt.contains("2027/05/01"))
+    }
+
+    @Test
+    fun computeCustomerDebts_aggregatesCreditInvoicesAndPaymentsAccurately() {
+        val customers = listOf(
+            CustomerEntity(id = 1L, name = "خالد محمد", phone = "777123456", roomNumber = "101")
+        )
+        val sales = listOf(
+            SaleInvoiceEntity(
+                id = 10L, invoiceNumber = "S-00001", customerId = 1L, customerName = "خالد محمد",
+                invoiceDate = "2026/12/01", paymentMethod = "CREDIT", totalAmount = 100.0, status = "COMPLETED"
+            )
+        )
+        val laundry = listOf(
+            LaundryInvoiceEntity(
+                id = 20L, invoiceNumber = "L-00001", customerId = 1L, customerName = "خالد محمد",
+                invoiceDate = "2026/12/02", paymentMethod = "CREDIT", totalAmount = 30.0
+            )
+        )
+        val cardSales = listOf(
+            NetworkCardSaleEntity(
+                id = 30L, invoiceNumber = "NC-00001", cardId = 1L, cardNumber = "778899",
+                categoryId = 1L, categoryName = "100 ريال",
+                purchasePrice = 8.0, salePrice = 10.0, customerId = 1L, customerName = "خالد محمد",
+                paymentMethod = "CREDIT", saleDate = "2026/12/03"
+            )
+        )
+        val returns = listOf(
+            ReturnInvoiceEntity(
+                id = 40L, returnNumber = "SR-00001", returnType = "SALE_RETURN", partyId = 1L,
+                partyName = "خالد محمد", returnDate = "2026/12/04", refundMethod = "CREDIT_ADJUST", totalAmount = 20.0
+            )
+        )
+        val vouchers = listOf(
+            TreasuryVoucherEntity(
+                id = 50L, voucherNumber = "RC-00001", type = "DEBT_PAYMENT", amount = 50.0,
+                voucherDate = "2026/12/05", partyType = "CUSTOMER", partyId = 1L, partyName = "خالد محمد"
+            )
+        )
+
+        val summary = AbotalalRepository.computeCustomerDebts(customers, sales, laundry, cardSales, returns, vouchers)
+        assertEquals(1, summary.size)
+        val c = summary.first()
+        assertEquals(140.0, c.totalDebit, 0.001)
+        assertEquals(70.0, c.totalPaid, 0.001)
+        assertEquals(70.0, c.remainingDebt, 0.001)
+    }
+
+    @Test
+    fun zxingWriter_encodesCode128AndQrCodeMatrices() {
+        val code128 = MultiFormatWriter().encode("NET-99887766", BarcodeFormat.CODE_128, 300, 100)
+        assertTrue(code128.width >= 300 && code128.height >= 100)
+
+        val qr = MultiFormatWriter().encode("NET-99887766", BarcodeFormat.QR_CODE, 200, 200)
+        assertEquals(200, qr.width)
+        assertEquals(200, qr.height)
     }
 }

@@ -58,6 +58,10 @@ import kotlinx.serialization.Serializable
 @Serializable object FinanceRoute
 @Serializable object AccountingRoute
 @Serializable object ReportsRoute
+@Serializable object NetworkCardsRoute
+@Serializable object ReturnsRoute
+@Serializable object DebtsRoute
+@Serializable object DailyClosingRoute
 @Serializable object BackupRoute
 @Serializable object SettingsRoute
 @Serializable object AboutRoute
@@ -147,6 +151,10 @@ fun AbotalalSoftApp(
             "finance" -> navController.navigate(FinanceRoute) { launchSingleTop = true }
             "accounting" -> navController.navigate(AccountingRoute) { launchSingleTop = true }
             "reports" -> navController.navigate(ReportsRoute) { launchSingleTop = true }
+            "network_cards" -> navController.navigate(NetworkCardsRoute) { launchSingleTop = true }
+            "returns" -> navController.navigate(ReturnsRoute) { launchSingleTop = true }
+            "debts" -> navController.navigate(DebtsRoute) { launchSingleTop = true }
+            "daily_closing" -> navController.navigate(DailyClosingRoute) { launchSingleTop = true }
             "backup" -> navController.navigate(BackupRoute) { launchSingleTop = true }
             "settings" -> navController.navigate(SettingsRoute) { launchSingleTop = true }
             "about" -> navController.navigate(AboutRoute) { launchSingleTop = true }
@@ -310,6 +318,30 @@ fun AbotalalSoftApp(
                         ReportsScreen(
                             viewModel = viewModel,
                             onNavigate = ::navigateTopLevel
+                        )
+                    }
+                    composable<NetworkCardsRoute> {
+                        NetworkCardsScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<ReturnsRoute> {
+                        ReturnsScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<DebtsRoute> {
+                        DebtsScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<DailyClosingRoute> {
+                        DailyClosingScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable<BackupRoute> {

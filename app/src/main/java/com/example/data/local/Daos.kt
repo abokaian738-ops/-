@@ -147,6 +147,15 @@ interface CatalogDao {
     @Query("UPDATE products SET purchasePrice = :purchasePrice, updatedAt = :now WHERE id = :id")
     suspend fun updateProductPurchasePrice(id: Long, purchasePrice: Double, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE products SET purchasePrice = :purchasePrice, salePrice = :salePrice, wholesalePrice = :wholesalePrice, updatedAt = :now WHERE id = :id")
+    suspend fun updateProductPrices(
+        id: Long,
+        purchasePrice: Double,
+        salePrice: Double,
+        wholesalePrice: Double,
+        now: Long = System.currentTimeMillis()
+    )
+
     @Query("UPDATE products SET totalSoldQty = totalSoldQty + :delta, updatedAt = :now WHERE id = :id")
     suspend fun adjustProductSoldQty(id: Long, delta: Double, now: Long = System.currentTimeMillis())
 }
@@ -331,4 +340,97 @@ interface AccountingDao {
 
     @Query("DELETE FROM journal_entries WHERE referenceType = :refType AND referenceNumber = :refNumber")
     suspend fun deleteJournalByRef(refType: String, refNumber: String)
+}
+
+@Dao
+interface NetworkCardsDao {
+    @Query("SELECT * FROM network_card_categories ORDER BY name ASC")
+    fun observeCategories(): Flow<List<NetworkCardCategoryEntity>>
+
+    @Query("SELECT * FROM network_card_categories ORDER BY name ASC")
+    suspend fun getCategoriesSync(): List<NetworkCardCategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategory(category: NetworkCardCategoryEntity): Long
+
+    @Delete
+    suspend fun deleteCategory(category: NetworkCardCategoryEntity)
+
+    @Query("SELECT * FROM network_cards ORDER BY status ASC, id DESC")
+    fun observeCards(): Flow<List<NetworkCardEntity>>
+
+    @Query("SELECT * FROM network_cards ORDER BY id DESC")
+    suspend fun getCardsSync(): List<NetworkCardEntity>
+
+    @Query("SELECT * FROM network_cards WHERE categoryId = :categoryId AND status = 'AVAILABLE' ORDER BY id ASC LIMIT 1")
+    suspend fun getFirstAvailableCardInCategory(categoryId: Long): NetworkCardEntity?
+
+    @Query("SELECT * FROM network_cards WHERE id = :id")
+    suspend fun getCardById(id: Long): NetworkCardEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCard(card: NetworkCardEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCards(cards: List<NetworkCardEntity>)
+
+    @Update
+    suspend fun updateCard(card: NetworkCardEntity)
+
+    @Delete
+    suspend fun deleteCard(card: NetworkCardEntity)
+
+    @Query("SELECT * FROM network_card_sales ORDER BY timestamp DESC, id DESC")
+    fun observeSales(): Flow<List<NetworkCardSaleEntity>>
+
+    @Query("SELECT * FROM network_card_sales ORDER BY timestamp DESC, id DESC")
+    suspend fun getSalesSync(): List<NetworkCardSaleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSale(sale: NetworkCardSaleEntity): Long
+
+    @Delete
+    suspend fun deleteSale(sale: NetworkCardSaleEntity)
+}
+
+@Dao
+interface ReturnsAndClosingDao {
+    @Query("SELECT * FROM return_invoices ORDER BY timestamp DESC, id DESC")
+    fun observeReturns(): Flow<List<ReturnInvoiceEntity>>
+
+    @Query("SELECT * FROM return_invoices ORDER BY timestamp DESC, id DESC")
+    suspend fun getReturnsSync(): List<ReturnInvoiceEntity>
+
+    @Query("SELECT * FROM return_invoices WHERE id = :id")
+    suspend fun getReturnById(id: Long): ReturnInvoiceEntity?
+
+    @Query("SELECT * FROM return_items WHERE returnInvoiceId = :returnId ORDER BY id ASC")
+    suspend fun getReturnItems(returnId: Long): List<ReturnItemEntity>
+
+    @Query("SELECT * FROM return_items")
+    suspend fun getAllReturnItemsSync(): List<ReturnItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReturn(invoice: ReturnInvoiceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReturnItems(items: List<ReturnItemEntity>)
+
+    @Query("DELETE FROM return_items WHERE returnInvoiceId = :returnId")
+    suspend fun deleteReturnItems(returnId: Long)
+
+    @Query("DELETE FROM return_invoices WHERE id = :returnId")
+    suspend fun deleteReturnById(returnId: Long)
+
+    @Query("SELECT * FROM daily_closings ORDER BY periodEndTimestamp DESC, id DESC")
+    fun observeDailyClosings(): Flow<List<DailyClosingEntity>>
+
+    @Query("SELECT * FROM daily_closings ORDER BY periodEndTimestamp DESC, id DESC")
+    suspend fun getDailyClosingsSync(): List<DailyClosingEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDailyClosing(closing: DailyClosingEntity): Long
+
+    @Delete
+    suspend fun deleteDailyClosing(closing: DailyClosingEntity)
 }
