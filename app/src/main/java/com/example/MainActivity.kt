@@ -62,6 +62,9 @@ import kotlinx.serialization.Serializable
 @Serializable object ReturnsRoute
 @Serializable object DebtsRoute
 @Serializable object DailyClosingRoute
+@Serializable object UsersRoute
+@Serializable object VouchersRoute
+@Serializable object AssetsRoute
 @Serializable object BackupRoute
 @Serializable object SettingsRoute
 @Serializable object AboutRoute
@@ -88,6 +91,7 @@ fun AbotalalSoftApp(
     val isUnlocked by viewModel.isUnlocked.collectAsStateWithLifecycle()
     val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val activeUser by viewModel.activeUser.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -155,6 +159,9 @@ fun AbotalalSoftApp(
             "returns" -> navController.navigate(ReturnsRoute) { launchSingleTop = true }
             "debts" -> navController.navigate(DebtsRoute) { launchSingleTop = true }
             "daily_closing" -> navController.navigate(DailyClosingRoute) { launchSingleTop = true }
+            "users" -> navController.navigate(UsersRoute) { launchSingleTop = true }
+            "vouchers" -> navController.navigate(VouchersRoute) { launchSingleTop = true }
+            "assets" -> navController.navigate(AssetsRoute) { launchSingleTop = true }
             "backup" -> navController.navigate(BackupRoute) { launchSingleTop = true }
             "settings" -> navController.navigate(SettingsRoute) { launchSingleTop = true }
             "about" -> navController.navigate(AboutRoute) { launchSingleTop = true }
@@ -205,6 +212,7 @@ fun AbotalalSoftApp(
                         DashboardScreen(
                             metrics = metrics,
                             settings = settings,
+                            activeUser = activeUser,
                             onNavigate = ::navigateTopLevel
                         )
                     }
@@ -340,6 +348,24 @@ fun AbotalalSoftApp(
                     }
                     composable<DailyClosingRoute> {
                         DailyClosingScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<UsersRoute> {
+                        UsersScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<VouchersRoute> {
+                        VouchersScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<AssetsRoute> {
+                        AssetsScreen(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() }
                         )

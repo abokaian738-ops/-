@@ -524,6 +524,97 @@ object PrintHelper {
         printHtml(context, "Financial_Summary", html)
     }
 
+    fun printTreasuryVoucher(
+        context: Context,
+        settings: AppSettings,
+        voucher: TreasuryVoucherEntity
+    ) {
+        val title = when (voucher.type) {
+            "RECEIPT" -> "سند قبض مالي"
+            "DEBT_PAYMENT" -> "سند سداد ذمة عميل"
+            "PAYMENT" -> "سند صرف مالي"
+            else -> "سند مصروف تشغيلي"
+        }
+        val partyTitle = when (voucher.partyType) {
+            "CUSTOMER" -> "العميل"
+            "SUPPLIER" -> "المورد"
+            else -> "الجهة / المستفيد"
+        }
+        val payInfo = ShareHelper.paymentLabel(voucher.paymentMethod, voucher.walletName, voucher.walletNoticeNumber)
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = buildCompanySub(settings),
+            title = title,
+            metaRows = """
+                <div><b>رقم السند:</b> ${escape(voucher.voucherNumber)}</div>
+                <div><b>التاريخ:</b> ${escape(voucher.voucherDate)}</div>
+                <div><b>$partyTitle:</b> ${escape(voucher.partyName)}</div>
+                <div><b>طريقة الدفع:</b> ${escape(payInfo)}</div>
+                ${if (voucher.referenceNumber.isNotBlank()) "<div><b>مرجع:</b> ${escape(voucher.referenceNumber)}</div>" else ""}
+            """.trimIndent(),
+            tableHeader = "<tr><th>البيان / البند</th><th>الجهة</th><th>الطريقة</th><th>المبلغ (${escape(settings.currency)})</th></tr>",
+            tableRows = """
+                <tr>
+                  <td>${escape(voucher.category.ifBlank { title })}</td>
+                  <td>${escape(voucher.partyName)}</td>
+                  <td>${escape(payInfo)}</td>
+                  <td><b>${formatEnglish(voucher.amount)}</b></td>
+                </tr>
+            """.trimIndent(),
+            summaryHtml = "<div class='grand'>إجمالي مبلغ السند: ${formatEnglish(voucher.amount)} ${escape(settings.currency)}</div>",
+            notes = voucher.notes
+        )
+        printHtml(context, "Voucher_${voucher.voucherNumber}", html)
+    }
+
+    fun printAssetsReport(
+        context: Context,
+        settings: AppSettings,
+        assets: List<FixedAssetEntity>
+    ) {
+        val rows = assets.mapIndexed { idx, a ->
+            val st = when (a.status) {
+                "MAINTENANCE" -> "تحت الصيانة"
+                "DISPOSED" -> "مستبعد"
+                else -> "نشط"
+            }
+            """
+            <tr>
+              <td>${idx + 1}</td>
+              <td>${escape(a.assetCode)}</td>
+              <td>${escape(a.name)}</td>
+              <td>${escape(a.category)}</td>
+              <td>${escape(a.purchaseDate)}</td>
+              <td>${formatEnglish(a.purchaseCost)}</td>
+              <td>${formatEnglish(a.accumulatedDepreciation)}</td>
+              <td><b>${formatEnglish(a.bookValue)}</b></td>
+              <td>$st</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+        val totalCost = assets.sumOf { it.purchaseCost }
+        val totalDep = assets.sumOf { it.accumulatedDepreciation }
+        val totalBook = assets.sumOf { it.bookValue }
+        val html = buildDocumentHtml(
+            companyName = settings.companyName,
+            companySub = "سجل الأصول الثابتة والإهلاكات",
+            title = "تقرير سجل الأصول الثابتة",
+            metaRows = """
+                <div><b>تاريخ التقرير:</b> ${AbotalalRepository.todayFormatted()}</div>
+                <div><b>عدد الأصول:</b> ${assets.size}</div>
+            """.trimIndent(),
+            tableHeader = "<tr><th>م</th><th>الرمز</th><th>اسم الأصل</th><th>الفئة</th><th>تاريخ الشراء</th><th>التكلفة</th><th>مجمع الإهلاك</th><th>القيمة الدفترية</th><th>الحالة</th></tr>",
+            tableRows = rows,
+            summaryHtml = """
+                <div>إجمالي تكلفة الأصول: <b>${formatEnglish(totalCost)} ${escape(settings.currency)}</b></div>
+                <div>إجمالي مجمع الإهلاك: <b>${formatEnglish(totalDep)} ${escape(settings.currency)}</b></div>
+                <div class='grand'>صافي القيمة الدفترية للأصول: ${formatEnglish(totalBook)} ${escape(settings.currency)}</div>
+            """.trimIndent(),
+            notes = "سجل معتمد من نظام ABOTALAL SOFT"
+        )
+        printHtml(context, "Assets_Register", html)
+    }
+
     private fun buildCompanySub(settings: AppSettings): String = listOfNotNull(
         settings.phone.takeIf { it.isNotBlank() }?.let { "هاتف: $it" },
         settings.taxNumber.takeIf { it.isNotBlank() }?.let { "الرقم الضريبي: $it" }

@@ -118,6 +118,19 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
     private val _dailyClosings = MutableStateFlow<List<DailyClosingEntity>>(emptyList())
     val dailyClosings: StateFlow<List<DailyClosingEntity>> = _dailyClosings.asStateFlow()
 
+    private val _appUsers = MutableStateFlow<List<AppUserEntity>>(emptyList())
+    val appUsers: StateFlow<List<AppUserEntity>> = _appUsers.asStateFlow()
+
+    private val _fixedAssets = MutableStateFlow<List<FixedAssetEntity>>(emptyList())
+    val fixedAssets: StateFlow<List<FixedAssetEntity>> = _fixedAssets.asStateFlow()
+
+    val activeUser: StateFlow<AppUserEntity?> = combine(_appUsers, settings) { users, s ->
+        users.firstOrNull { it.id == s.activeUserId && it.isActive }
+            ?: users.firstOrNull { it.isSuperAdmin && it.isActive }
+            ?: users.firstOrNull { it.isActive }
+            ?: users.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     private val _localBackups = MutableStateFlow<List<File>>(emptyList())
     val localBackups: StateFlow<List<File>> = _localBackups.asStateFlow()
 
@@ -227,6 +240,8 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
             launch { repo.networkCardSales.collect { _networkCardSales.value = it } }
             launch { repo.returnInvoices.collect { _returnInvoices.value = it } }
             launch { repo.dailyClosings.collect { _dailyClosings.value = it } }
+            launch { repo.appUsers.collect { _appUsers.value = it } }
+            launch { repo.fixedAssets.collect { _fixedAssets.value = it } }
 
             // Run initial expiry, low stock & backup reminder check on launch
             withContext(Dispatchers.IO) {
@@ -254,7 +269,9 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
 
     fun verifyPin(pin: String): Boolean {
         val current = settings.value
-        val valid = current.pinHash == CryptoManager.hashPin(pin)
+        val active = activeUser.value
+        val hash = CryptoManager.hashPin(pin)
+        val valid = current.pinHash == hash || (active != null && active.pinHash.isNotBlank() && active.pinHash == hash)
         if (valid) _isUnlocked.value = true
         return valid
     }
@@ -839,6 +856,89 @@ class AbotalalViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repo.deleteDailyClosing(closing)
             showMessage("تم حذف سجل الإغلاق")
+        }
+    }
+
+    // --- Users & Permissions ---
+    fun saveAppUser(user: AppUserEntity, rawPin: String = "", onSaved: () -> Unit = {}) {
+        val repo = repository ?: return
+        if (user.fullName.isBlank() || user.username.isBlank()) {
+            showMessage("يرجى إدخال الاسم الكامل واسم المستخدم")
+            return
+        }
+        val finalHash = if (rawPin.isNotBlank()) CryptoManager.hashPin(rawPin) else user.pinHash
+        viewModelScope.launch {
+            repo.saveAppUser(user.copy(pinHash = finalHash))
+            showMessage("تم حفظ بيانات المستخدم وصلاحياته بنجاح")
+            onSaved()
+        }
+    }
+
+    fun deleteAppUser(user: AppUserEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            val ok = repo.deleteAppUser(user)
+            if (ok) {
+                if (activeUser.value?.id == user.id) {
+                    val admin = _appUsers.value.firstOrNull { it.isSuperAdmin && it.id != user.id }
+                    if (admin != null) settingsRepo.setActiveUserId(admin.id)
+                }
+                showMessage("تم حذف المستخدم")
+            } else {
+                showMessage("لا يمكن حذف مدير النظام الوحيد")
+            }
+        }
+    }
+
+    fun switchActiveUser(user: AppUserEntity, enteredPin: String = ""): Boolean {
+        if (!user.isActive) {
+            showMessage("هذا الحساب معطل حالياً")
+            return false
+        }
+        if (user.pinHash.isNotBlank() && CryptoManager.hashPin(enteredPin) != user.pinHash) {
+            showMessage("رمز PIN للمستخدم غير صحيح")
+            return false
+        }
+        viewModelScope.launch {
+            settingsRepo.setActiveUserId(user.id)
+            showMessage("تم تسجيل الدخول باسم: ${user.fullName}")
+        }
+        return true
+    }
+
+    // --- Fixed Assets ---
+    suspend fun nextAssetCode(): String = repository?.nextAssetCode() ?: "AST-00001"
+
+    fun saveFixedAsset(asset: FixedAssetEntity, onSaved: () -> Unit = {}) {
+        val repo = repository ?: return
+        if (asset.name.isBlank() || asset.purchaseCost <= 0.0) {
+            showMessage("يرجى إدخال اسم الأصل وتكلفة الشراء")
+            return
+        }
+        viewModelScope.launch {
+            repo.saveFixedAsset(asset)
+            showMessage("تم حفظ الأصل الثابت وترحيله محاسبياً بنجاح")
+            onSaved()
+        }
+    }
+
+    fun recordAssetDepreciation(asset: FixedAssetEntity, amount: Double, date: String, notes: String) {
+        val repo = repository ?: return
+        if (amount <= 0.0) {
+            showMessage("يرجى إدخال مبلغ إهلاك صحيح")
+            return
+        }
+        viewModelScope.launch {
+            repo.recordAssetDepreciation(asset, amount, date, notes)
+            showMessage("تم احتساب قسط الإهلاك وترحيل القيد بنجاح")
+        }
+    }
+
+    fun deleteFixedAsset(asset: FixedAssetEntity) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteFixedAsset(asset)
+            showMessage("تم حذف الأصل وعكس قيده المحاسبي")
         }
     }
 

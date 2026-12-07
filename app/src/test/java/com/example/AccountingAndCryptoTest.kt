@@ -8,8 +8,11 @@ import com.example.util.ExportImportHelper
 import com.example.util.ShareHelper
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -189,5 +192,59 @@ class AccountingAndCryptoTest {
         val qr = MultiFormatWriter().encode("NET-99887766", BarcodeFormat.QR_CODE, 200, 200)
         assertEquals(200, qr.width)
         assertEquals(200, qr.height)
+    }
+
+    @Test
+    fun fixedAsset_computesBookValueAndClampsAtZero() {
+        val asset = FixedAssetEntity(
+            id = 1L,
+            assetCode = "AST-00001",
+            name = "سيارة توصيل",
+            purchaseDate = "2026/01/01",
+            purchaseCost = 15000.0,
+            accumulatedDepreciation = 3500.0
+        )
+        assertEquals(11500.0, asset.bookValue, 0.001)
+
+        val fullyDepreciated = asset.copy(accumulatedDepreciation = 20000.0)
+        assertEquals(0.0, fullyDepreciated.bookValue, 0.001)
+    }
+
+    @Test
+    fun backupPayloadV4_roundTripIncludesUsersAndFixedAssets() {
+        val json = Json { ignoreUnknownKeys = true }
+        val user = AppUserEntity(
+            id = 2L,
+            fullName = "سالم المحاسب",
+            username = "salem",
+            role = "ACCOUNTANT",
+            pinHash = CryptoManager.hashPin("4321"),
+            permVouchers = true,
+            permExpensesAndAssets = true,
+            permSettingsAndUsers = false
+        )
+        val asset = FixedAssetEntity(
+            id = 5L,
+            assetCode = "AST-00005",
+            name = "جهاز نقاط بيع",
+            purchaseDate = "2026/12/01",
+            purchaseCost = 2500.0,
+            accumulatedDepreciation = 250.0
+        )
+        val payload = BackupPayload(
+            version = 4,
+            appUsers = listOf(user),
+            fixedAssets = listOf(asset)
+        )
+        val encoded = json.encodeToString(payload)
+        val decoded = json.decodeFromString<BackupPayload>(encoded)
+
+        assertEquals(4, decoded.version)
+        assertEquals(1, decoded.appUsers.size)
+        assertEquals("salem", decoded.appUsers.first().username)
+        assertTrue(decoded.appUsers.first().permVouchers)
+        assertFalse(decoded.appUsers.first().permSettingsAndUsers)
+        assertEquals(1, decoded.fixedAssets.size)
+        assertEquals(2250.0, decoded.fixedAssets.first().bookValue, 0.001)
     }
 }

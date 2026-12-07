@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.AppUserEntity
 import com.example.data.prefs.AppSettings
 import com.example.data.repository.AbotalalRepository
 import com.example.ui.DashboardMetrics
@@ -47,9 +48,9 @@ private enum class ModuleIconKind {
     SALES, PURCHASES, WAREHOUSES,
     FINANCE, ACCOUNTING, REPORTS,
     PRODUCTS, LAUNDRY, AUDIT,
-    EXPENSES, CUSTOMERS, SUPPLIERS,
+    VOUCHERS, EXPENSES, ASSETS, CUSTOMERS, SUPPLIERS,
     NETWORK_CARDS, RETURNS, DEBTS, DAILY_CLOSING,
-    SETTINGS, BACKUP, ABOUT
+    USERS, SETTINGS, BACKUP, ABOUT
 }
 
 private data class DashboardModule(
@@ -65,28 +66,35 @@ private data class DashboardModule(
 fun DashboardScreen(
     metrics: DashboardMetrics,
     settings: AppSettings,
+    activeUser: AppUserEntity? = null,
     onNavigate: (String) -> Unit
 ) {
+    val isAdmin = activeUser == null || activeUser.isSuperAdmin
+    fun canAccess(perm: Boolean): Boolean = isAdmin || perm
+
     val allModules = listOf(
-        DashboardModule("sales", "المبيعات", false, ModuleIconKind.SALES, "module_sales", settings.showSales),
-        DashboardModule("purchases", "المشتريات", true, ModuleIconKind.PURCHASES, "module_purchases", settings.showPurchases),
-        DashboardModule("warehouses", "المستودعات", false, ModuleIconKind.WAREHOUSES, "module_warehouses", settings.showWarehouses),
-        DashboardModule("laundry", "المغسلة", true, ModuleIconKind.LAUNDRY, "module_laundry", settings.showLaundry),
-        DashboardModule("inventory_audit", "الجرد", false, ModuleIconKind.AUDIT, "module_audit", settings.showAudit),
-        DashboardModule("expenses", "المصروفات", true, ModuleIconKind.EXPENSES, "module_expenses", settings.showExpenses),
-        DashboardModule("customers", "العملاء", false, ModuleIconKind.CUSTOMERS, "module_customers", settings.showCustomers),
-        DashboardModule("suppliers", "الموردون", true, ModuleIconKind.SUPPLIERS, "module_suppliers", settings.showSuppliers),
-        DashboardModule("products", "المنتجات", false, ModuleIconKind.PRODUCTS, "module_products", settings.showProducts),
-        DashboardModule("network_cards", "كروت الشبكات", true, ModuleIconKind.NETWORK_CARDS, "module_network_cards", settings.showNetworkCards),
-        DashboardModule("returns", "المرتجعات", false, ModuleIconKind.RETURNS, "module_returns", settings.showReturns),
-        DashboardModule("debts", "الديون والذمم", true, ModuleIconKind.DEBTS, "module_debts", settings.showDebts),
-        DashboardModule("finance", "المالية", false, ModuleIconKind.FINANCE, "module_finance", settings.showFinance),
-        DashboardModule("accounting", "المحاسبة", true, ModuleIconKind.ACCOUNTING, "module_accounting", settings.showAccounting),
-        DashboardModule("daily_closing", "الإغلاق اليومي", false, ModuleIconKind.DAILY_CLOSING, "module_daily_closing", settings.showDailyClosing && settings.dailyClosingEnabled),
-        DashboardModule("reports", "مركز التقارير", true, ModuleIconKind.REPORTS, "module_reports", settings.showReports),
-        DashboardModule("backup", "النسخ الاحتياطي", false, ModuleIconKind.BACKUP, "module_backup", settings.showBackup),
-        DashboardModule("settings", "الإعدادات", true, ModuleIconKind.SETTINGS, "module_settings", true),
-        DashboardModule("about", "حول التطبيق", false, ModuleIconKind.ABOUT, "module_about", true)
+        DashboardModule("sales", "المبيعات", false, ModuleIconKind.SALES, "module_sales", settings.showSales && canAccess(activeUser?.permSales == true)),
+        DashboardModule("purchases", "المشتريات", true, ModuleIconKind.PURCHASES, "module_purchases", settings.showPurchases && canAccess(activeUser?.permPurchases == true)),
+        DashboardModule("warehouses", "المستودعات", false, ModuleIconKind.WAREHOUSES, "module_warehouses", settings.showWarehouses && canAccess(activeUser?.permWarehousesAndAudit == true)),
+        DashboardModule("laundry", "المغسلة", true, ModuleIconKind.LAUNDRY, "module_laundry", settings.showLaundry && canAccess(activeUser?.permLaundry == true)),
+        DashboardModule("inventory_audit", "الجرد", false, ModuleIconKind.AUDIT, "module_audit", settings.showAudit && canAccess(activeUser?.permWarehousesAndAudit == true)),
+        DashboardModule("vouchers", "سند قبض / صرف", true, ModuleIconKind.VOUCHERS, "module_vouchers", settings.showVouchers && canAccess(activeUser?.permVouchers == true)),
+        DashboardModule("expenses", "المصروفات", false, ModuleIconKind.EXPENSES, "module_expenses", settings.showExpenses && canAccess(activeUser?.permExpensesAndAssets == true)),
+        DashboardModule("assets", "الأصول الثابتة", true, ModuleIconKind.ASSETS, "module_assets", settings.showAssets && canAccess(activeUser?.permExpensesAndAssets == true)),
+        DashboardModule("customers", "العملاء", false, ModuleIconKind.CUSTOMERS, "module_customers", settings.showCustomers && canAccess(activeUser?.permDebts == true || activeUser?.permSales == true)),
+        DashboardModule("suppliers", "الموردون", true, ModuleIconKind.SUPPLIERS, "module_suppliers", settings.showSuppliers && canAccess(activeUser?.permPurchases == true)),
+        DashboardModule("products", "المنتجات", false, ModuleIconKind.PRODUCTS, "module_products", settings.showProducts && canAccess(activeUser?.permProducts == true)),
+        DashboardModule("network_cards", "كروت الشبكات", true, ModuleIconKind.NETWORK_CARDS, "module_network_cards", settings.showNetworkCards && canAccess(activeUser?.permNetworkCards == true)),
+        DashboardModule("returns", "المرتجعات", false, ModuleIconKind.RETURNS, "module_returns", settings.showReturns && canAccess(activeUser?.permReturns == true)),
+        DashboardModule("debts", "الديون والذمم", true, ModuleIconKind.DEBTS, "module_debts", settings.showDebts && canAccess(activeUser?.permDebts == true)),
+        DashboardModule("finance", "المالية", false, ModuleIconKind.FINANCE, "module_finance", settings.showFinance && canAccess(activeUser?.permFinanceAndAccounting == true)),
+        DashboardModule("accounting", "المحاسبة", true, ModuleIconKind.ACCOUNTING, "module_accounting", settings.showAccounting && canAccess(activeUser?.permFinanceAndAccounting == true)),
+        DashboardModule("daily_closing", "الإغلاق اليومي", false, ModuleIconKind.DAILY_CLOSING, "module_daily_closing", settings.showDailyClosing && settings.dailyClosingEnabled && canAccess(activeUser?.permDailyClosing == true)),
+        DashboardModule("reports", "مركز التقارير", true, ModuleIconKind.REPORTS, "module_reports", settings.showReports && canAccess(activeUser?.permReports == true)),
+        DashboardModule("users", "المستخدمون", false, ModuleIconKind.USERS, "module_users", settings.showUsers && canAccess(activeUser?.permSettingsAndUsers == true)),
+        DashboardModule("backup", "النسخ الاحتياطي", true, ModuleIconKind.BACKUP, "module_backup", settings.showBackup && canAccess(activeUser?.permBackup == true)),
+        DashboardModule("settings", "الإعدادات", false, ModuleIconKind.SETTINGS, "module_settings", canAccess(activeUser?.permSettingsAndUsers == true)),
+        DashboardModule("about", "حول التطبيق", true, ModuleIconKind.ABOUT, "module_about", true)
     )
     val visibleModules = allModules.filter { it.visible }
 
@@ -104,6 +112,44 @@ fun DashboardScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Active User Strip (quick access to switch account)
+            if (activeUser != null) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable { onNavigate("users") },
+                    shape = RoundedCornerShape(11.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.94f)),
+                    border = BorderStroke(1.dp, BrandBlueBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.AccountCircle, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "المستخدم الحالي: ${activeUser.fullName}",
+                            color = BrandNavyText,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "تبديل الحساب",
+                            color = BrandBluePrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
             // Live Expiry / Low-Stock Alert Strip
             if (metrics.expiredCount > 0 || metrics.expiringSoonCount > 0 || metrics.lowStockCount > 0) {
                 Card(
@@ -465,10 +511,22 @@ private fun ModuleCustomArtwork(kind: ModuleIconKind, modifier: Modifier = Modif
                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = StatusCompletedGreen, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
             }
         }
+        ModuleIconKind.VOUCHERS -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Payments, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.size(42.dp))
+                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
+            }
+        }
         ModuleIconKind.EXPENSES -> {
             Box(modifier = modifier, contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.size(42.dp))
                 Icon(Icons.Default.Payments, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
+            }
+        }
+        ModuleIconKind.ASSETS -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.BusinessCenter, contentDescription = null, tint = BrandBlueDark, modifier = Modifier.size(42.dp))
+                Icon(Icons.Default.Domain, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
             }
         }
         ModuleIconKind.CUSTOMERS -> {
@@ -505,6 +563,12 @@ private fun ModuleCustomArtwork(kind: ModuleIconKind, modifier: Modifier = Modif
             Box(modifier = modifier, contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.LockClock, contentDescription = null, tint = BrandBlueDark, modifier = Modifier.size(42.dp))
                 Icon(Icons.Default.Verified, contentDescription = null, tint = StatusCompletedGreen, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
+            }
+        }
+        ModuleIconKind.USERS -> {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.ManageAccounts, contentDescription = null, tint = BrandBluePrimary, modifier = Modifier.size(44.dp))
+                Icon(Icons.Default.Security, contentDescription = null, tint = BrandRedPrimary, modifier = Modifier.align(Alignment.BottomEnd).size(20.dp))
             }
         }
         ModuleIconKind.SETTINGS -> {

@@ -434,3 +434,45 @@ interface ReturnsAndClosingDao {
     @Delete
     suspend fun deleteDailyClosing(closing: DailyClosingEntity)
 }
+
+@Dao
+interface UsersAndAssetsDao {
+    @Query("SELECT * FROM app_users ORDER BY isSuperAdmin DESC, id ASC")
+    fun observeUsers(): Flow<List<AppUserEntity>>
+
+    @Query("SELECT * FROM app_users ORDER BY isSuperAdmin DESC, id ASC")
+    suspend fun getUsersSync(): List<AppUserEntity>
+
+    @Query("SELECT * FROM app_users WHERE id = :id LIMIT 1")
+    suspend fun getUserById(id: Long): AppUserEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUser(user: AppUserEntity): Long
+
+    @Update
+    suspend fun updateUser(user: AppUserEntity)
+
+    @Delete
+    suspend fun deleteUser(user: AppUserEntity)
+
+    @Query("SELECT * FROM fixed_assets ORDER BY id DESC")
+    fun observeAssets(): Flow<List<FixedAssetEntity>>
+
+    @Query("SELECT * FROM fixed_assets ORDER BY id DESC")
+    suspend fun getAssetsSync(): List<FixedAssetEntity>
+
+    @Query("SELECT * FROM fixed_assets WHERE id = :id LIMIT 1")
+    suspend fun getAssetById(id: Long): FixedAssetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAsset(asset: FixedAssetEntity): Long
+
+    @Update
+    suspend fun updateAsset(asset: FixedAssetEntity)
+
+    @Delete
+    suspend fun deleteAsset(asset: FixedAssetEntity)
+
+    @Query("UPDATE fixed_assets SET accumulatedDepreciation = :newDep WHERE id = :id")
+    suspend fun updateAssetDepreciation(id: Long, newDep: Double)
+}

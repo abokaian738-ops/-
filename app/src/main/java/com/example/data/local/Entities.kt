@@ -419,8 +419,62 @@ data class DailyClosingEntity(
 )
 
 @Serializable
+@Entity(tableName = "app_users")
+data class AppUserEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fullName: String,
+    val username: String,
+    val phone: String = "",
+    val role: String = "STAFF", // ADMIN, ACCOUNTANT, CASHIER, STOREKEEPER, STAFF
+    val pinHash: String = "",
+    val isActive: Boolean = true,
+    val isSuperAdmin: Boolean = false,
+    val permSales: Boolean = true,
+    val permPurchases: Boolean = false,
+    val permProducts: Boolean = true,
+    val permWarehousesAndAudit: Boolean = false,
+    val permLaundry: Boolean = true,
+    val permNetworkCards: Boolean = true,
+    val permReturns: Boolean = false,
+    val permDebts: Boolean = true,
+    val permVouchers: Boolean = false,
+    val permExpensesAndAssets: Boolean = false,
+    val permFinanceAndAccounting: Boolean = false,
+    val permReports: Boolean = false,
+    val permDailyClosing: Boolean = false,
+    val permBackup: Boolean = false,
+    val permSettingsAndUsers: Boolean = false,
+    val permDeleteRecords: Boolean = false,
+    val permEditPrices: Boolean = false,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+@Entity(tableName = "fixed_assets")
+data class FixedAssetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val assetCode: String,
+    val name: String,
+    val category: String = "أجهزة ومعدات",
+    val purchaseDate: String,
+    val purchaseCost: Double = 0.0,
+    val accumulatedDepreciation: Double = 0.0,
+    val annualDepreciationRate: Double = 10.0,
+    val fundingSource: String = "CASH", // CASH, CAPITAL, CREDIT
+    val status: String = "ACTIVE", // ACTIVE, MAINTENANCE, DISPOSED
+    val location: String = "",
+    val custodianName: String = "",
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val bookValue: Double
+        get() = (purchaseCost - accumulatedDepreciation).coerceAtLeast(0.0)
+}
+
+@Serializable
 data class BackupPayload(
-    val version: Int = 3,
+    val version: Int = 4,
     val exportedAt: Long = System.currentTimeMillis(),
     val warehouses: List<WarehouseEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -447,5 +501,7 @@ data class BackupPayload(
     val networkCardSales: List<NetworkCardSaleEntity> = emptyList(),
     val returnInvoices: List<ReturnInvoiceEntity> = emptyList(),
     val returnItems: List<ReturnItemEntity> = emptyList(),
-    val dailyClosings: List<DailyClosingEntity> = emptyList()
+    val dailyClosings: List<DailyClosingEntity> = emptyList(),
+    val appUsers: List<AppUserEntity> = emptyList(),
+    val fixedAssets: List<FixedAssetEntity> = emptyList()
 )

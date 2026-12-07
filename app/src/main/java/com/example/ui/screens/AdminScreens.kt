@@ -658,13 +658,16 @@ fun SettingsScreen(
                             ModuleToggleRow("الديون وذمم العملاء", draftSettings.showDebts) { draftSettings = draftSettings.copy(showDebts = it) }
                             ModuleToggleRow("قسم المغسلة", draftSettings.showLaundry) { draftSettings = draftSettings.copy(showLaundry = it) }
                             ModuleToggleRow("الجرد المخزني", draftSettings.showAudit) { draftSettings = draftSettings.copy(showAudit = it) }
+                            ModuleToggleRow("سندات القبض والصرف", draftSettings.showVouchers) { draftSettings = draftSettings.copy(showVouchers = it) }
                             ModuleToggleRow("المصروفات التشغيلية", draftSettings.showExpenses) { draftSettings = draftSettings.copy(showExpenses = it) }
+                            ModuleToggleRow("الأصول الثابتة", draftSettings.showAssets) { draftSettings = draftSettings.copy(showAssets = it) }
                             ModuleToggleRow("قسم العملاء", draftSettings.showCustomers) { draftSettings = draftSettings.copy(showCustomers = it) }
                             ModuleToggleRow("قسم الموردين", draftSettings.showSuppliers) { draftSettings = draftSettings.copy(showSuppliers = it) }
                             ModuleToggleRow("المالية والخزينة", draftSettings.showFinance) { draftSettings = draftSettings.copy(showFinance = it) }
                             ModuleToggleRow("المحاسبة العامة", draftSettings.showAccounting) { draftSettings = draftSettings.copy(showAccounting = it) }
                             ModuleToggleRow("الإغلاق اليومي", draftSettings.showDailyClosing) { draftSettings = draftSettings.copy(showDailyClosing = it) }
                             ModuleToggleRow("مركز التقارير", draftSettings.showReports) { draftSettings = draftSettings.copy(showReports = it) }
+                            ModuleToggleRow("المستخدمون والصلاحيات", draftSettings.showUsers) { draftSettings = draftSettings.copy(showUsers = it) }
                             ModuleToggleRow("النسخ الاحتياطي", draftSettings.showBackup) { draftSettings = draftSettings.copy(showBackup = it) }
 
                             Spacer(Modifier.height(4.dp))

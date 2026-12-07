@@ -63,7 +63,11 @@ data class AppSettings(
     val showNetworkCards: Boolean = true,
     val showReturns: Boolean = true,
     val showDebts: Boolean = true,
-    val showDailyClosing: Boolean = true
+    val showDailyClosing: Boolean = true,
+    val showUsers: Boolean = true,
+    val showVouchers: Boolean = true,
+    val showAssets: Boolean = true,
+    val activeUserId: Long = 1L
 )
 
 class SettingsRepository(private val context: Context) {
@@ -113,6 +117,10 @@ class SettingsRepository(private val context: Context) {
         val SHOW_RETURNS = booleanPreferencesKey("show_returns")
         val SHOW_DEBTS = booleanPreferencesKey("show_debts")
         val SHOW_DAILY_CLOSING = booleanPreferencesKey("show_daily_closing")
+        val SHOW_USERS = booleanPreferencesKey("show_users")
+        val SHOW_VOUCHERS = booleanPreferencesKey("show_vouchers")
+        val SHOW_ASSETS = booleanPreferencesKey("show_assets")
+        val ACTIVE_USER_ID = longPreferencesKey("active_user_id")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -161,7 +169,11 @@ class SettingsRepository(private val context: Context) {
             showNetworkCards = prefs[Keys.SHOW_NETWORK_CARDS] ?: true,
             showReturns = prefs[Keys.SHOW_RETURNS] ?: true,
             showDebts = prefs[Keys.SHOW_DEBTS] ?: true,
-            showDailyClosing = prefs[Keys.SHOW_DAILY_CLOSING] ?: true
+            showDailyClosing = prefs[Keys.SHOW_DAILY_CLOSING] ?: true,
+            showUsers = prefs[Keys.SHOW_USERS] ?: true,
+            showVouchers = prefs[Keys.SHOW_VOUCHERS] ?: true,
+            showAssets = prefs[Keys.SHOW_ASSETS] ?: true,
+            activeUserId = prefs[Keys.ACTIVE_USER_ID] ?: 1L
         )
     }
 
@@ -210,6 +222,16 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SHOW_RETURNS] = settings.showReturns
             prefs[Keys.SHOW_DEBTS] = settings.showDebts
             prefs[Keys.SHOW_DAILY_CLOSING] = settings.showDailyClosing
+            prefs[Keys.SHOW_USERS] = settings.showUsers
+            prefs[Keys.SHOW_VOUCHERS] = settings.showVouchers
+            prefs[Keys.SHOW_ASSETS] = settings.showAssets
+            prefs[Keys.ACTIVE_USER_ID] = settings.activeUserId
+        }
+    }
+
+    suspend fun setActiveUserId(userId: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_USER_ID] = userId
         }
     }
 

@@ -35,9 +35,11 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         NetworkCardSaleEntity::class,
         ReturnInvoiceEntity::class,
         ReturnItemEntity::class,
-        DailyClosingEntity::class
+        DailyClosingEntity::class,
+        AppUserEntity::class,
+        FixedAssetEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AbotalalDatabase : RoomDatabase() {
@@ -46,6 +48,7 @@ abstract class AbotalalDatabase : RoomDatabase() {
     abstract fun accountingDao(): AccountingDao
     abstract fun networkCardsDao(): NetworkCardsDao
     abstract fun returnsAndClosingDao(): ReturnsAndClosingDao
+    abstract fun usersAndAssetsDao(): UsersAndAssetsDao
 
     companion object {
         private const val DB_NAME = "abotalal_soft_encrypted.db"
@@ -264,6 +267,61 @@ abstract class AbotalalDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS app_users (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        fullName TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        phone TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        pinHash TEXT NOT NULL,
+                        isActive INTEGER NOT NULL,
+                        isSuperAdmin INTEGER NOT NULL,
+                        permSales INTEGER NOT NULL,
+                        permPurchases INTEGER NOT NULL,
+                        permProducts INTEGER NOT NULL,
+                        permWarehousesAndAudit INTEGER NOT NULL,
+                        permLaundry INTEGER NOT NULL,
+                        permNetworkCards INTEGER NOT NULL,
+                        permReturns INTEGER NOT NULL,
+                        permDebts INTEGER NOT NULL,
+                        permVouchers INTEGER NOT NULL,
+                        permExpensesAndAssets INTEGER NOT NULL,
+                        permFinanceAndAccounting INTEGER NOT NULL,
+                        permReports INTEGER NOT NULL,
+                        permDailyClosing INTEGER NOT NULL,
+                        permBackup INTEGER NOT NULL,
+                        permSettingsAndUsers INTEGER NOT NULL,
+                        permDeleteRecords INTEGER NOT NULL,
+                        permEditPrices INTEGER NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS fixed_assets (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        assetCode TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        purchaseDate TEXT NOT NULL,
+                        purchaseCost REAL NOT NULL,
+                        accumulatedDepreciation REAL NOT NULL,
+                        annualDepreciationRate REAL NOT NULL,
+                        fundingSource TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        custodianName TEXT NOT NULL,
+                        notes TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                """.trimIndent())
+            }
+        }
+
         fun getInstance(context: Context, passphrase: ByteArray): AbotalalDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
@@ -275,7 +333,7 @@ abstract class AbotalalDatabase : RoomDatabase() {
                         DB_NAME
                     )
                         .openHelperFactory(factory)
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                         .fallbackToDestructiveMigration(false)
                         .build()
                         .also { INSTANCE = it }

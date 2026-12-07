@@ -38,6 +38,7 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
     private val accountingDao = db.accountingDao()
     private val networkCardsDao = db.networkCardsDao()
     private val returnsClosingDao = db.returnsAndClosingDao()
+    private val usersAndAssetsDao = db.usersAndAssetsDao()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -67,6 +68,8 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
     val networkCardSales: Flow<List<NetworkCardSaleEntity>> = networkCardsDao.observeSales()
     val returnInvoices: Flow<List<ReturnInvoiceEntity>> = returnsClosingDao.observeReturns()
     val dailyClosings: Flow<List<DailyClosingEntity>> = returnsClosingDao.observeDailyClosings()
+    val appUsers: Flow<List<AppUserEntity>> = usersAndAssetsDao.observeUsers()
+    val fixedAssets: Flow<List<FixedAssetEntity>> = usersAndAssetsDao.observeAssets()
 
     suspend fun ensureSystemSeeded() {
         db.withTransaction {
@@ -101,11 +104,49 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                         AccountEntity(code = "1001", name = "الصندوق الرئيسي (النقدية)", type = "ASSET", balance = 0.0),
                         AccountEntity(code = "1002", name = "ذمم العملاء (المدينون)", type = "ASSET", balance = 0.0),
                         AccountEntity(code = "1003", name = "المخزون السلعي", type = "ASSET", balance = 0.0),
+                        AccountEntity(code = "1004", name = "الأصول الثابتة", type = "ASSET", balance = 0.0),
                         AccountEntity(code = "2001", name = "ذمم الموردين (الدائنون)", type = "LIABILITY", balance = 0.0),
                         AccountEntity(code = "3001", name = "رأس المال", type = "EQUITY", balance = 0.0),
                         AccountEntity(code = "4001", name = "إيرادات المبيعات والخدمات", type = "REVENUE", balance = 0.0),
                         AccountEntity(code = "5001", name = "تكلفة المبيعات والمشتريات", type = "EXPENSE", balance = 0.0),
-                        AccountEntity(code = "5002", name = "المصروفات التشغيلية", type = "EXPENSE", balance = 0.0)
+                        AccountEntity(code = "5002", name = "المصروفات التشغيلية", type = "EXPENSE", balance = 0.0),
+                        AccountEntity(code = "5003", name = "مصروف إهلاك الأصول", type = "EXPENSE", balance = 0.0)
+                    )
+                )
+            } else {
+                if (accountingDao.getAccountByCode("1004") == null) {
+                    accountingDao.insertAccount(AccountEntity(code = "1004", name = "الأصول الثابتة", type = "ASSET", balance = 0.0))
+                }
+                if (accountingDao.getAccountByCode("5003") == null) {
+                    accountingDao.insertAccount(AccountEntity(code = "5003", name = "مصروف إهلاك الأصول", type = "EXPENSE", balance = 0.0))
+                }
+            }
+            if (usersAndAssetsDao.getUsersSync().isEmpty()) {
+                usersAndAssetsDao.insertUser(
+                    AppUserEntity(
+                        fullName = "مدير النظام (الأدمن)",
+                        username = "admin",
+                        role = "ADMIN",
+                        isActive = true,
+                        isSuperAdmin = true,
+                        permSales = true,
+                        permPurchases = true,
+                        permProducts = true,
+                        permWarehousesAndAudit = true,
+                        permLaundry = true,
+                        permNetworkCards = true,
+                        permReturns = true,
+                        permDebts = true,
+                        permVouchers = true,
+                        permExpensesAndAssets = true,
+                        permFinanceAndAccounting = true,
+                        permReports = true,
+                        permDailyClosing = true,
+                        permBackup = true,
+                        permSettingsAndUsers = true,
+                        permDeleteRecords = true,
+                        permEditPrices = true,
+                        notes = "الحساب الرئيسي للنظام بصلاحيات كاملة"
                     )
                 )
             }
@@ -683,8 +724,11 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                 "PAYMENT" -> "PV-"
                 else -> "EX-"
             }
-            val num = (existing.count { it.type == type } + 1)
-            val voucherNum = String.format(Locale.US, "%s%05d", prefix, num)
+            val maxSuffix = existing
+                .filter { it.type == type }
+                .mapNotNull { it.voucherNumber.removePrefix(prefix).toIntOrNull() }
+                .maxOrNull() ?: 0
+            val voucherNum = String.format(Locale.US, "%s%05d", prefix, maxSuffix + 1)
 
             val savedId = accountingDao.insertVoucher(
                 TreasuryVoucherEntity(
@@ -708,7 +752,10 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             when (type) {
                 "RECEIPT" -> {
                     accountingDao.adjustAccountBalance("1001", cleanAmt)
-                    accountingDao.adjustAccountBalance("3001", cleanAmt)
+                    val isCustomer = partyType == "CUSTOMER"
+                    val creditCode = if (isCustomer) "1002" else "3001"
+                    val creditName = if (isCustomer) "ذمم العملاء (المدينون)" else "رأس المال / مقبوضات"
+                    accountingDao.adjustAccountBalance(creditCode, if (isCustomer) -cleanAmt else cleanAmt)
                     accountingDao.insertJournalEntry(
                         JournalEntryEntity(
                             entryNumber = nextJournalNumber(),
@@ -718,8 +765,8 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                             referenceNumber = voucherNum,
                             debitAccountCode = "1001",
                             debitAccountName = "الصندوق الرئيسي (النقدية)",
-                            creditAccountCode = "3001",
-                            creditAccountName = "رأس المال / مقبوضات",
+                            creditAccountCode = creditCode,
+                            creditAccountName = creditName,
                             amount = cleanAmt
                         )
                     )
@@ -744,10 +791,20 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                     )
                 }
                 "PAYMENT", "EXPENSE" -> {
+                    val isSupplier = type == "PAYMENT" && partyType == "SUPPLIER"
+                    val debitCode = if (isSupplier) "2001" else "5002"
+                    val debitName = if (isSupplier) "ذمم الموردين (الدائنون)" else "المصروفات التشغيلية"
                     val creditCode = if (paymentMethod == "CREDIT") "2001" else "1001"
                     val creditName = if (paymentMethod == "CREDIT") "ذمم الموردين (الدائنون)" else "الصندوق الرئيسي (النقدية)"
-                    accountingDao.adjustAccountBalance(creditCode, if (paymentMethod == "CREDIT") cleanAmt else -cleanAmt)
-                    accountingDao.adjustAccountBalance("5002", cleanAmt)
+
+                    if (isSupplier) {
+                        accountingDao.adjustAccountBalance("2001", -cleanAmt)
+                        accountingDao.adjustAccountBalance("1001", -cleanAmt)
+                    } else {
+                        accountingDao.adjustAccountBalance(creditCode, if (paymentMethod == "CREDIT") cleanAmt else -cleanAmt)
+                        accountingDao.adjustAccountBalance(debitCode, cleanAmt)
+                    }
+
                     accountingDao.insertJournalEntry(
                         JournalEntryEntity(
                             entryNumber = nextJournalNumber(),
@@ -755,8 +812,8 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
                             description = "${if (type == "EXPENSE") "مصروف ($category)" else "سند صرف"} رقم $voucherNum - ${partyName.ifBlank { category }}",
                             referenceType = "VOUCHER",
                             referenceNumber = voucherNum,
-                            debitAccountCode = "5002",
-                            debitAccountName = "المصروفات التشغيلية",
+                            debitAccountCode = debitCode,
+                            debitAccountName = debitName,
                             creditAccountCode = creditCode,
                             creditAccountName = creditName,
                             amount = cleanAmt
@@ -773,19 +830,28 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             when (voucher.type) {
                 "RECEIPT" -> {
                     accountingDao.adjustAccountBalance("1001", -voucher.amount)
-                    accountingDao.adjustAccountBalance("3001", -voucher.amount)
+                    if (voucher.partyType == "CUSTOMER") {
+                        accountingDao.adjustAccountBalance("1002", voucher.amount)
+                    } else {
+                        accountingDao.adjustAccountBalance("3001", -voucher.amount)
+                    }
                 }
                 "DEBT_PAYMENT" -> {
                     accountingDao.adjustAccountBalance("1001", -voucher.amount)
                     accountingDao.adjustAccountBalance("1002", voucher.amount)
                 }
                 "PAYMENT", "EXPENSE" -> {
-                    if (voucher.paymentMethod == "CREDIT") {
-                        accountingDao.adjustAccountBalance("2001", -voucher.amount)
-                    } else {
+                    if (voucher.type == "PAYMENT" && voucher.partyType == "SUPPLIER") {
+                        accountingDao.adjustAccountBalance("2001", voucher.amount)
                         accountingDao.adjustAccountBalance("1001", voucher.amount)
+                    } else {
+                        if (voucher.paymentMethod == "CREDIT") {
+                            accountingDao.adjustAccountBalance("2001", -voucher.amount)
+                        } else {
+                            accountingDao.adjustAccountBalance("1001", voucher.amount)
+                        }
+                        accountingDao.adjustAccountBalance("5002", -voucher.amount)
                     }
-                    accountingDao.adjustAccountBalance("5002", -voucher.amount)
                 }
             }
             accountingDao.deleteJournalByRef("VOUCHER", voucher.voucherNumber)
@@ -1244,10 +1310,126 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
     suspend fun deleteDailyClosing(closing: DailyClosingEntity) =
         returnsClosingDao.deleteDailyClosing(closing)
 
-    // --- Encrypted & Comprehensive Text Backup / Restore (v3) ---
+    // --- Users & Permissions Module (قسم المستخدمين وصلاحياتهم) ---
+    suspend fun saveAppUser(user: AppUserEntity): Long {
+        val cleanUser = user.copy(
+            fullName = user.fullName.trim(),
+            username = user.username.trim().lowercase(Locale.US),
+            phone = user.phone.trim(),
+            notes = user.notes.trim()
+        )
+        return usersAndAssetsDao.insertUser(cleanUser)
+    }
+
+    suspend fun deleteAppUser(user: AppUserEntity): Boolean {
+        val all = usersAndAssetsDao.getUsersSync()
+        if (user.isSuperAdmin && all.count { it.isSuperAdmin && it.isActive } <= 1) {
+            return false
+        }
+        usersAndAssetsDao.deleteUser(user)
+        return true
+    }
+
+    // --- Fixed Assets Module (قسم الأصول الثابتة) ---
+    suspend fun nextAssetCode(): String {
+        val existing = usersAndAssetsDao.getAssetsSync()
+        val maxNum = existing.mapNotNull { it.assetCode.removePrefix("AST-").toIntOrNull() }.maxOrNull() ?: 0
+        return String.format(Locale.US, "AST-%05d", maxNum + 1)
+    }
+
+    suspend fun saveFixedAsset(asset: FixedAssetEntity): Long {
+        return db.withTransaction {
+            val isNew = asset.id == 0L
+            val code = asset.assetCode.ifBlank { nextAssetCode() }
+            val clean = asset.copy(
+                assetCode = code,
+                name = asset.name.trim(),
+                category = asset.category.ifBlank { "أجهزة ومعدات" },
+                purchaseCost = round2(asset.purchaseCost),
+                accumulatedDepreciation = round2(asset.accumulatedDepreciation),
+                annualDepreciationRate = round2(asset.annualDepreciationRate),
+                location = asset.location.trim(),
+                custodianName = asset.custodianName.trim(),
+                notes = asset.notes.trim()
+            )
+            val savedId = usersAndAssetsDao.insertAsset(clean)
+            if (isNew && clean.purchaseCost > 0.0) {
+                accountingDao.adjustAccountBalance("1004", clean.purchaseCost)
+                val (creditCode, creditName) = when (clean.fundingSource) {
+                    "CAPITAL" -> "3001" to "رأس المال / رصيد افتتاحي"
+                    "CREDIT" -> "2001" to "ذمم الموردين (الدائنون)"
+                    else -> "1001" to "الصندوق الرئيسي (النقدية)"
+                }
+                val creditDelta = if (clean.fundingSource == "CASH") -clean.purchaseCost else clean.purchaseCost
+                accountingDao.adjustAccountBalance(creditCode, creditDelta)
+                accountingDao.insertJournalEntry(
+                    JournalEntryEntity(
+                        entryNumber = nextJournalNumber(),
+                        entryDate = clean.purchaseDate,
+                        description = "إثبات أصل ثابت (${clean.assetCode}) - ${clean.name}",
+                        referenceType = "ASSET",
+                        referenceNumber = clean.assetCode,
+                        debitAccountCode = "1004",
+                        debitAccountName = "الأصول الثابتة",
+                        creditAccountCode = creditCode,
+                        creditAccountName = creditName,
+                        amount = clean.purchaseCost
+                    )
+                )
+            }
+            savedId
+        }
+    }
+
+    suspend fun recordAssetDepreciation(asset: FixedAssetEntity, amount: Double, date: String, notes: String) {
+        val cleanAmt = round2(amount).coerceAtMost((asset.purchaseCost - asset.accumulatedDepreciation).coerceAtLeast(0.0))
+        if (cleanAmt <= 0.0) return
+        db.withTransaction {
+            val newAcc = round2(asset.accumulatedDepreciation + cleanAmt)
+            usersAndAssetsDao.updateAssetDepreciation(asset.id, newAcc)
+            accountingDao.adjustAccountBalance("5003", cleanAmt)
+            accountingDao.adjustAccountBalance("1004", -cleanAmt)
+            accountingDao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNumber = nextJournalNumber(),
+                    entryDate = date,
+                    description = "إهلاك أصل (${asset.assetCode}) - ${asset.name}${if (notes.isNotBlank()) " ($notes)" else ""}",
+                    referenceType = "ASSET_DEP",
+                    referenceNumber = asset.assetCode,
+                    debitAccountCode = "5003",
+                    debitAccountName = "مصروف إهلاك الأصول",
+                    creditAccountCode = "1004",
+                    creditAccountName = "الأصول الثابتة",
+                    amount = cleanAmt
+                )
+            )
+        }
+    }
+
+    suspend fun deleteFixedAsset(asset: FixedAssetEntity) {
+        db.withTransaction {
+            val netBook = asset.bookValue
+            if (netBook > 0.0) {
+                accountingDao.adjustAccountBalance("1004", -netBook)
+                when (asset.fundingSource) {
+                    "CAPITAL" -> accountingDao.adjustAccountBalance("3001", -asset.purchaseCost)
+                    "CREDIT" -> accountingDao.adjustAccountBalance("2001", -asset.purchaseCost)
+                    else -> accountingDao.adjustAccountBalance("1001", asset.purchaseCost)
+                }
+                if (asset.accumulatedDepreciation > 0.0) {
+                    accountingDao.adjustAccountBalance("5003", -asset.accumulatedDepreciation)
+                }
+            }
+            accountingDao.deleteJournalByRef("ASSET", asset.assetCode)
+            accountingDao.deleteJournalByRef("ASSET_DEP", asset.assetCode)
+            usersAndAssetsDao.deleteAsset(asset)
+        }
+    }
+
+    // --- Encrypted & Comprehensive Text Backup / Restore (v4) ---
     suspend fun buildBackupPayload(): BackupPayload {
         return BackupPayload(
-            version = 3,
+            version = 4,
             exportedAt = System.currentTimeMillis(),
             warehouses = catalogDao.getWarehousesSync(),
             categories = catalogDao.getCategoriesSync(),
@@ -1274,7 +1456,9 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             networkCardSales = networkCardsDao.getSalesSync(),
             returnInvoices = returnsClosingDao.getReturnsSync(),
             returnItems = returnsClosingDao.getAllReturnItemsSync(),
-            dailyClosings = returnsClosingDao.getDailyClosingsSync()
+            dailyClosings = returnsClosingDao.getDailyClosingsSync(),
+            appUsers = usersAndAssetsDao.getUsersSync(),
+            fixedAssets = usersAndAssetsDao.getAssetsSync()
         )
     }
 
@@ -1330,6 +1514,8 @@ class AbotalalRepository(private val db: AbotalalDatabase) {
             payload.returnInvoices.forEach { returnsClosingDao.insertReturn(it) }
             returnsClosingDao.insertReturnItems(payload.returnItems)
             payload.dailyClosings.forEach { returnsClosingDao.insertDailyClosing(it) }
+            payload.appUsers.forEach { usersAndAssetsDao.insertUser(it) }
+            payload.fixedAssets.forEach { usersAndAssetsDao.insertAsset(it) }
         }
         ensureSystemSeeded()
     }
